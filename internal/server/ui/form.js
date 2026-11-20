@@ -150,18 +150,20 @@ export function chipPicker({ kinds, multiple, value, onChange, placeholder, labe
     else if (e.key === 'Backspace' && !input.value && items.length) { remove(items[items.length - 1]); }
   });
 
+  // The chips go before the box, which stays where it is, so that it keeps the focus and can take the next id. The button of a chip
+  // gives the focus to the box when it takes the chip away.
   function paint() {
-    clear(chips);
+    for (const c of [...chips.children]) if (c !== input) c.remove();
     for (const id of items) {
       const k = kindOfId(id, kinds);
-      chips.append(h('span', { class: 'cp' + (k ? '' : ' dangling'), title: k ? id + ' (' + kindName(k) + ')' : id + ' is not a record of this project' },
+      chips.insertBefore(h('span', { class: 'cp' + (k ? '' : ' dangling'), title: k ? id + ' (' + kindName(k) + ')' : id + ' is not a record of this project' },
         k ? h('a', { href: '#/kind/' + encodeURIComponent(k) + '/' + encodeURIComponent(id), text: nameOf(k, id) }) : h('span', { text: id }),
-        h('button', { type: 'button', class: 'cx', 'aria-label': 'Remove ' + id, onclick: () => remove(id) }, icon('x', 12))));
+        h('button', { type: 'button', class: 'cx', 'aria-label': 'Remove ' + id, onclick: () => { remove(id); input.focus(); } }, icon('x', 12))), input);
     }
     input.hidden = !multiple && items.length > 0;
   }
-  paint();
   chips.append(input);
+  paint();
   wrap.append(h('div', { class: 'picker-box' }, chips), pop);
   return {
     node: wrap,
@@ -395,6 +397,151 @@ function treeEditor(attr, value, onChange) {
   return { node: box, get: () => (touched ? build(root) : value) };
 }
 
+// ---- a list of blocks: the steps of a flow --------------------------------------------------------------------------------------------
+// Each block is a row, in the order of the list. Its text is a box, and its ids are chips. A row moves up and down with its buttons, so
+// the order can be changed without a mouse. What a list calls one of its blocks, and how its parts read there:
+const ITEM = { flow: 'step' };
+const PART_LABELS = { 'flow.step': 'What happens', 'flow.at': 'Where', 'flow.data': 'Data', 'flow.over': 'Sent over' };
+const HINTS = { flow: 'The steps in order. A step that is sent over a channel is at the sender, and the next step is at the receiver.' };
+const partLabel = (list, sub) => PART_LABELS[list.name + '.' + sub.name] || labelOf(sub.name);
+
+const idList = (v) => [].concat(v === undefined || v === null ? [] : v).filter((s) => typeof s === 'string');
+const isRef = (sub) => sub.type === 'id' || sub.type === 'ids';
+
+// blockRows reads a list of blocks into the rows of the editor: a text as a string, and one id or a list of ids as a list. A row keeps
+// the block it came from, so that what is not changed is written back as it was.
+export function blockRows(attr, value) {
+  return [].concat(value === undefined || value === null ? [] : value).filter((b) => b && typeof b === 'object' && !Array.isArray(b))
+    .map((b) => ({ was: b, parts: Object.fromEntries((attr.attributes || []).map((s) => [s.name,
+      s.type === 'text' ? (b[s.name] === undefined || b[s.name] === null ? '' : String(b[s.name])) : isRef(s) ? idList(b[s.name]) : b[s.name]])) }));
+}
+
+// blockValue writes the rows back as a list of blocks, with the parts in the order of the format. A part that did not change is as it
+// was. A new list of ids is written as people write it: one id alone, and more in a list. A row with nothing in it is left out.
+export function blockValue(attr, rows) {
+  const subs = attr.attributes || [];
+  const out = [];
+  for (const r of rows) {
+    const was = r.was || {};
+    const b = {};
+    for (const s of subs) {
+      const v = r.parts[s.name], old = was[s.name];
+      if (s.type === 'text') {
+        const t = String(v || '').trim();
+        if (t) b[s.name] = old !== undefined && t === String(old).trim() ? old : t;
+      } else if (isRef(s)) {
+        const ids = idList(v);
+        if (ids.length) b[s.name] = same(ids, idList(old)) ? old : ids.length === 1 ? ids[0] : ids;
+      } else if (hasValue(v)) b[s.name] = v;
+    }
+    // what the format does not know of is kept, and assess says what is wrong with it
+    for (const k of Object.keys(was)) if (!subs.some((s) => s.name === k)) b[k] = was[k];
+    if (Object.keys(b).length) out.push(b);
+  }
+  return out.length ? out : undefined;
+}
+
+function blockList(kind, attr, value, onChange) {
+  let touched = false;
+  const item = ITEM[attr.name] || 'entry';
+  const subs = (attr.attributes || []).map((s) => resolveAttr(kind, s));
+  const rows = [];
+  const list = h('ol', { class: 'blist' });
+  const said = h('div', { class: 'vh', role: 'status' });
+  const tell = (text) => { said.textContent = text; };
+  const edited = () => { touched = true; onChange(); };
+  const changed = () => { touched = true; paint(); onChange(); };
+  const addBtn = h('button', { type: 'button', class: 'btn small', onclick: () => { const r = makeRow(blank(), rows.length); changed(); r.focus(); tell('Added ' + item + ' ' + rows.length + '.'); } }, icon('plus', 14), ' Add a ' + item);
+  const blank = () => ({ was: null, parts: Object.fromEntries(subs.map((s) => [s.name, s.type === 'text' ? '' : isRef(s) ? [] : undefined])) });
+
+  function makeRow(data, at) {
+    const row = { was: data.was, ctl: {} };
+    const texts = [], parts = [];
+    for (const s of subs) {
+      const label = partLabel(attr, s);
+      const id = uid();
+      if (s.type === 'text') {
+        const v = data.parts[s.name] || '';
+        // the box grows with the sentence where the browser can do that, and has room for a long one where it cannot
+        const ta = h('textarea', { id, rows: v.length > 60 ? 2 : 1, placeholder: firstSentence(s.doc) || '', oninput: edited });
+        ta.value = v;
+        row.ctl[s.name] = { get: () => ta.value, focus: () => ta.focus() };
+        texts.push(h('div', { class: 'bpart' }, h('label', { class: 'rl', for: id, text: label }), ta));
+      } else if (isRef(s) && s.refs && s.refs.length) {
+        const p = chipPicker({ kinds: s.refs, multiple: s.type === 'ids', value: data.parts[s.name], onChange: edited, placeholder: 'Add…', label, make: makerFor(s.refs) });
+        const input = p.node.querySelector('input');
+        if (input) input.id = id;
+        row.ctl[s.name] = { get: () => idList(p.get()), focus: p.focus };
+        parts.push(h('div', { class: 'bpart' }, h('label', { class: 'rl', for: id, text: label }), p.node));
+      } else {
+        const w = widget(kind, s, data.parts[s.name], edited);
+        row.ctl[s.name] = w;
+        parts.push(h('div', { class: 'bpart', role: 'group', 'aria-labelledby': id }, h('div', { class: 'rl', id, text: label }), w.node));
+      }
+    }
+    const btn = (name, label, run) => h('button', { type: 'button', class: 'iconbtn', 'aria-label': label, title: label, onclick: run }, icon(name, 15));
+    row.up = btn('arrowUp', 'Move this ' + item + ' up', () => move(row, -1, row.up));
+    row.down = btn('arrowDown', 'Move this ' + item + ' down', () => move(row, 1, row.down));
+    row.num = h('span', { class: 'bnum', 'aria-hidden': 'true' });
+    row.group = h('div', { class: 'brow', role: 'group' }, row.num,
+      h('div', { class: 'bmain' }, texts, parts.length ? h('div', { class: 'bparts' }, parts) : null),
+      h('div', { class: 'bacts' }, row.up, row.down,
+        btn('plus', 'Add a ' + item + ' after this one', () => { const r = makeRow(blank(), rows.indexOf(row) + 1); changed(); r.focus(); tell('Added ' + item + ' ' + (rows.indexOf(r) + 1) + '.'); }),
+        btn('trash', 'Remove this ' + item, () => remove(row))));
+    row.node = h('li', {}, row.group);
+    row.focus = () => { const first = subs.find((s) => row.ctl[s.name] && row.ctl[s.name].focus); if (first) row.ctl[first.name].focus(); };
+    list.insertBefore(row.node, rows[at] ? rows[at].node : null);
+    rows.splice(at, 0, row);
+    return row;
+  }
+
+  // move swaps a row with the one next to it. The other row is the one that is moved on the page, so that the button keeps the focus.
+  function move(row, by, button) {
+    const i = rows.indexOf(row), j = i + by;
+    if (j < 0 || j >= rows.length) return;
+    const other = rows[j];
+    rows[i] = other; rows[j] = row;
+    if (by < 0) list.insertBefore(other.node, row.node.nextSibling); else list.insertBefore(other.node, row.node);
+    changed();
+    if (button.disabled) (by < 0 ? row.down : row.up).focus(); else button.focus();
+    tell('Moved to ' + item + ' ' + (j + 1) + ' of ' + rows.length + '.');
+  }
+  function remove(row) {
+    const i = rows.indexOf(row);
+    rows.splice(i, 1);
+    row.node.remove();
+    changed();
+    const next = rows[i] || rows[i - 1];
+    if (next) next.focus(); else addBtn.focus();
+    tell('Removed ' + item + ' ' + (i + 1) + '.');
+  }
+  function paint() {
+    rows.forEach((r, i) => {
+      r.num.textContent = String(i + 1);
+      r.group.setAttribute('aria-label', upper(item) + ' ' + (i + 1));
+      r.up.disabled = i === 0;
+      r.down.disabled = i === rows.length - 1;
+    });
+  }
+
+  const start = blockRows(attr, value);
+  (start.length ? start : [blank()]).forEach((r, i) => makeRow(r, i));
+  paint();
+  return {
+    node: h('div', { class: 'blocks' }, HINTS[attr.name] ? h('p', { class: 'bhint', text: HINTS[attr.name] }) : null, list, addBtn, said),
+    get: () => {
+      if (!touched) return value;
+      const now = [];
+      for (const r of rows) {
+        const parts = {};
+        for (const s of subs) { const v = r.ctl[s.name].get(); if (v === INVALID) return INVALID; parts[s.name] = v; }
+        now.push({ was: r.was, parts });
+      }
+      return blockValue(attr, now);
+    },
+  };
+}
+
 // ---- notes: key and value ------------------------------------------------------------------------------------------------------
 function mapEditor(value, onChange) {
   const rows = h('div', { class: 'pairs' });
@@ -437,10 +584,27 @@ const isRatings = (a) => a.type === 'block' && a.attributes && a.attributes.leng
 const isImpact = (kind, a) => a.type === 'block' && (a.attributes || []).length > 0 &&
   a.attributes.every((s) => { const r = resolveAttr(kind, s); return r.type === 'block' && (r.attributes || []).length > 0 && r.attributes.every((c) => resolveAttr(kind, c).type === 'block'); });
 
-// widget makes the control of an attribute. A block that is not a rating or an impact is a group of the controls of its attributes.
+// editorOf names the control that an attribute gets, from what describe says about it. A block that is not a rating or an impact is
+// a group of the controls of its attributes, and a list of blocks is a row for each. Only a value that describe gives no shape to is
+// written as JSON.
+export function editorOf(kind, attr0) {
+  const attr = resolveAttr(kind, attr0);
+  const parts = attr.attributes && attr.attributes.length;
+  switch (attr.type) {
+    case 'text': case 'number': case 'bool': case 'enum': case 'enums': case 'map': case 'compromises': case 'tree': return attr.type;
+    case 'id': return 'picker';
+    case 'ids': return attr.refs && attr.refs.length ? 'pickers' : 'lines';
+    case 'texts': return 'lines';
+    case 'block': return isRatings(attr) ? 'rating' : isImpact(kind, attr) ? 'impact' : parts ? 'group' : 'json';
+    case 'blocks': return parts ? 'rows' : 'json';
+    default: return 'json'; // table, rows
+  }
+}
+
+// widget makes the control of an attribute.
 function widget(kind, attr, value, onChange) {
   const label = labelOf(attr.name);
-  switch (attr.type) {
+  switch (editorOf(kind, attr)) {
     case 'text': return textBox(attr, value, onChange);
     case 'number': return numberBox(value, onChange);
     case 'bool': return choice({ values: [true, false], text: (v) => (v ? 'Yes' : 'No'), label, value, required: false, onChange });
@@ -460,28 +624,25 @@ function widget(kind, attr, value, onChange) {
           return ordered.length ? ordered : undefined;
         } };
     }
-    case 'id': return chipPicker({ kinds: attr.refs, multiple: false, value, onChange, placeholder: 'Choose…', label, make: makerFor(attr.refs) });
-    case 'ids': return attr.refs && attr.refs.length
-      ? chipPicker({ kinds: attr.refs, multiple: true, value, onChange, placeholder: 'Add…', label, make: makerFor(attr.refs) })
-      : listBox(value, onChange);
-    case 'texts': return listBox(value, onChange);
+    case 'picker': return chipPicker({ kinds: attr.refs, multiple: false, value, onChange, placeholder: 'Choose…', label, make: makerFor(attr.refs) });
+    case 'pickers': return chipPicker({ kinds: attr.refs, multiple: true, value, onChange, placeholder: 'Add…', label, make: makerFor(attr.refs) });
+    case 'lines': return listBox(value, onChange);
     case 'map': return mapEditor(value, onChange);
     case 'compromises': return compromises(attr, value, onChange);
     case 'tree': return treeEditor(attr, value, onChange);
-    case 'block':
-      if (isRatings(attr)) return ratingRow(attr, value, onChange);
-      if (isImpact(kind, attr)) return impactGrid(kind, attr, value, onChange);
-      if (attr.attributes && attr.attributes.length) {
-        const subs = attr.attributes.map((a) => field(kind, a, (value || {})[a.name], onChange));
-        return { node: h('div', { class: 'sub' }, subs.map((s) => s.node)),
-          get: () => {
-            const out = {};
-            for (const s of subs) { const v = s.get(); if (v === INVALID) return INVALID; if (v !== undefined) out[s.attr.name] = v; }
-            return Object.keys(out).length ? out : undefined;
-          } };
-      }
-      return jsonBox(value, onChange);
-    default: return jsonBox(value, onChange); // blocks, table, rows
+    case 'rating': return ratingRow(attr, value, onChange);
+    case 'impact': return impactGrid(kind, attr, value, onChange);
+    case 'group': {
+      const subs = attr.attributes.map((a) => field(kind, a, (value || {})[a.name], onChange));
+      return { node: h('div', { class: 'sub' }, subs.map((s) => s.node)),
+        get: () => {
+          const out = {};
+          for (const s of subs) { const v = s.get(); if (v === INVALID) return INVALID; if (v !== undefined) out[s.attr.name] = v; }
+          return Object.keys(out).length ? out : undefined;
+        } };
+    }
+    case 'rows': return blockList(kind, attr, value, onChange);
+    default: return jsonBox(value, onChange);
   }
 }
 

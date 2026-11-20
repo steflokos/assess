@@ -29,6 +29,10 @@ Changes to how assess is used. The format of a project and the JSON of the comma
   `verify` names an iteration of a format it does not know.
 - In the web interface, a link opened in a new tab works: the page keeps the token in the storage of its origin, which the report,
   on the other name of the server, cannot read. At [::1], where the report opens on the same origin, the token stays with the tab.
+- In the web interface, the flow of a function is edited without JSON: a row for each step, with its sentence and the ids of where it
+  happens, the data and the channel. Buttons add, remove and move the steps, also from the keyboard. Steps that are not changed are
+  written back as they were. A field of ids lost its box after the first id was added or taken away, so a second id could not be
+  added. It keeps its box now.
 - A tag such as `v0.2.0` makes a release: a workflow checks that the tag is the version in the source, runs the tests, and publishes
   the program for Linux, macOS and Windows with SHA-256 sums and the license notices. `assess version` names the commit of a program
   that was built from a git checkout.
