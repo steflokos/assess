@@ -35,6 +35,8 @@ const PATHS = {
   help: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z|M9.6 9.2a2.5 2.5 0 1 1 3.6 2.2c-.8.4-1.2 1-1.2 1.8|M12 16.8h.01',
   chevron: 'M6 9l6 6 6-6',
   chevronRight: 'M9 6l6 6-6 6',
+  arrowUp: 'M12 19V5|M6 11l6-6 6 6',
+  arrowDown: 'M12 5v14|M6 13l6 6 6-6',
   undo: 'M9 14L4 9l5-5|M4 9h10a6 6 0 0 1 0 12h-3',
   pen: 'M4 20l4-1 11-11-3-3L5 16l-1 4z',
   external: 'M14 4h6v6|M20 4l-9 9|M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
