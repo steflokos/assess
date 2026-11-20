@@ -125,7 +125,7 @@ function render() {
   else if (a === 'open') view = openItems(ui);
   else if (a === 'calc') view = b ? explain(b) : calc();
   else if (a === 'report') view = reportView();
-  else if (a === 'diagram') view = diagramView(b, ui);
+  else if (a === 'diagram') view = diagramView(b, c, ui);
   else if (a === 'iterations') view = iterations(ui);
   else if (a === 'files') view = files(ui);
   else view = notFound('There is no such page.');

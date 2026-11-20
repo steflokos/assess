@@ -3,11 +3,12 @@
 // run of assess apply first. The page shows the errors with their place in the files, the lines that would change and what the change
 // does to the calculation. Only apply writes.
 
-import { h, put, clear, plural, debounce, ask, toast, api, chip, tokenValue, upper } from './lib.js';
+import { h, put, clear, plural, debounce, ask, toast, api, chip, upper } from './lib.js';
 import { icon, KIND_ICON } from './icons.js';
 import { S, rec, nameOf, kindName, kindTitle } from './data.js';
 import { recordForm, chipPicker, readOnly, inSchemaOrder, shell } from './form.js';
 import { hrefOf, diagnostics, diff, effects, conflicts, crumbs, notFound } from './parts.js';
+import { picture } from './pictures.js';
 
 const changeSet = (changes) => ({ apiVersion: S.apiVersion, changes });
 
@@ -198,8 +199,21 @@ function context(kind, id) {
       h('a', { class: 'more', href: hrefOf('calc', id) }, 'Show the worksheet', icon('chevronRight', 14))));
   }
   if (kind === 'threat') {
-    aside.append(h('div', { class: 'card' }, h('div', { class: 'label', text: 'Attack tree' }),
-      h('a', { href: hrefOf('diagram', id), class: 'pic', title: 'Open the picture' }, h('img', { alt: 'The attack tree of ' + id, src: '/diagram.svg?t=' + encodeURIComponent(tokenValue()) + '&threat=' + encodeURIComponent(id) }))));
+    const pic = h('a', { href: hrefOf('diagram', id), class: 'pic', title: 'Open the attack tree' }, h('div', { class: 'skel', style: 'height: 5rem' }));
+    picture('threat=' + encodeURIComponent(id) + '&focus=1').then((svg) => clear(pic).append(svg));
+    aside.append(h('div', { class: 'card' }, h('div', { class: 'label', text: 'Attack tree' }), pic,
+      h('a', { class: 'more', href: hrefOf('diagram', id) }, 'Open it large', icon('chevronRight', 14)),
+      h('a', { class: 'more', href: hrefOf('diagram', 'path', id) }, 'Show its path on the map', icon('chevronRight', 14))));
+  }
+  if (kind === 'function' && [].concat((rec(kind, id).attributes || {}).flow || []).length) {
+    const pic = h('a', { href: hrefOf('diagram', 'flow', id), class: 'pic', title: 'Open the flow on the map' }, h('div', { class: 'skel', style: 'height: 5rem' }));
+    picture('function=' + encodeURIComponent(id)).then((svg) => clear(pic).append(svg));
+    aside.append(h('div', { class: 'card flowcard' }, h('div', { class: 'label', text: 'Flow' }), pic,
+      h('a', { class: 'more', href: hrefOf('diagram', 'flow', id) }, 'Show it on the map', icon('chevronRight', 14))));
+  }
+  if (kind === 'channel') {
+    aside.append(h('div', { class: 'card' }, h('div', { class: 'label', text: 'On the map' }),
+      h('a', { class: 'more', href: hrefOf('diagram', 'channel', id) }, 'Show what it connects', icon('chevronRight', 14))));
   }
   const uses = S.uses.get(kind + ':' + id) || [], usedBy = S.usedBy.get(kind + ':' + id) || [];
   aside.append(h('div', { class: 'card' }, h('div', { class: 'label', text: 'Uses' }), uses.length ? group(uses) : h('p', { class: 'muted small', text: 'Nothing yet.' })),

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/steflokos/assess/internal/attack"
+	"github.com/steflokos/assess/internal/diagram"
 	"github.com/steflokos/assess/internal/theme"
 )
 
@@ -97,6 +98,9 @@ func newRenderer(v *View, t *Template) (*renderer, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A browser reads the line breaks of a page as \n before it hashes a script. A checkout on Windows can have \r\n, and
+	// the hash of the policy would then not match, so the script is written with \n.
+	js = bytes.ReplaceAll(js, []byte("\r\n"), []byte("\n"))
 	sum := sha256.Sum256(js)
 	r := &renderer{
 		v: v, t: t,
@@ -106,11 +110,12 @@ func newRenderer(v *View, t *Template) (*renderer, error) {
 	}
 	// The css and the js are constants of the program and never project data, so they are trusted as CSS and JavaScript.
 	// Everything that comes from the project goes through the escaping of html/template.
-	r.data = pageData{View: v, CSS: template.CSS(string(css) + theme.CSS() + attack.CSS), JS: template.JS(js), ScriptHash: base64.StdEncoding.EncodeToString(sum[:])}
+	r.data = pageData{View: v, CSS: template.CSS(string(css) + theme.CSS() + attack.CSS + attack.Theme + diagram.CSS + diagram.Theme), JS: template.JS(js), ScriptHash: base64.StdEncoding.EncodeToString(sum[:])}
 	r.parts, err = template.New("parts").Funcs(template.FuncMap{
 		"known":        func(ref string) bool { return r.anchors[ref] },
 		"attacksvg":    r.attackSVG,
 		"attacklegend": func() template.HTML { return template.HTML(attack.Legend()) },
+		"logo":         func() template.HTML { return template.HTML(theme.Logo(20, "assess-logo")) },
 	}).ParseFS(assets, "parts.html")
 	if err != nil {
 		return nil, err
@@ -524,7 +529,7 @@ func (v *View) Parts() []PartID {
 
 // attackSVG draws the picture of an attack tree. The text of the picture is escaped when it is written, and a node
 // links to its row only when the page has that part, as a link in a table does.
-func (r *renderer) attackSVG(g *attack.Graph) template.HTML {
+func (r *renderer) attackSVG(g, focus *attack.Graph) template.HTML {
 	if !g.Drawable() {
 		return template.HTML(fmt.Sprintf(`<p class="empty">This attack tree has %d steps and controls, which is too many to draw. Read it as a tree.</p>`, g.Steps+g.Controls))
 	}
@@ -543,5 +548,12 @@ func (r *renderer) attackSVG(g *attack.Graph) template.HTML {
 		}
 		return ""
 	}
-	return template.HTML(attack.Layout(g).SVG("The structure of the attack "+g.Root.ID, "ag", false, false, to))
+	label := "The structure of the attack on " + g.Root.ID + ", read from left to right up to the goal"
+	all := attack.Layout(g).SVG(label, false, to)
+	if focus == nil {
+		return template.HTML(all)
+	}
+	// a large tree shows its focus first, and the whole of it on a click
+	return template.HTML(fmt.Sprintf(`<p class="anote">The easiest paths, and next to them what the attacker could take instead, folded: %d of the %d steps and controls. Show everything to see the rest, or read the whole tree under Tree.</p><div class="agfocus">%s</div><div class="agall">%s</div>`,
+		focus.Steps+focus.Controls, g.Steps+g.Controls, attack.Layout(focus).SVG(label+", the part the easiest paths go through", false, to), all))
 }

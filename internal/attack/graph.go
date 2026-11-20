@@ -50,7 +50,13 @@ type Node struct {
 	Loop bool
 	// Excluded is a control that the policy leaves out of the residual result.
 	Excluded bool
-	Kids     []*Node
+	// Level and Points are the attack feasibility of a step on its own, as the policy rates its attack potential. They
+	// are empty for a step that is not rated and for anything that is not a step.
+	Level  string
+	Points int
+	// Folded is, in a focus, how many steps and controls a node off the easiest path hides behind it.
+	Folded int
+	Kids   []*Node
 }
 
 // Graph is the structure of one threat scenario.
@@ -61,6 +67,10 @@ type Graph struct {
 	// Base and Residual hold the elements of the easiest path before the controls and with them, as
 	// Key makes them, so that the structure can show what the calculation decided.
 	Base, Residual map[string]bool
+	// Focused says that the graph is the focus of a larger one (see Focus), and Hidden how many of its steps and controls
+	// the focus leaves out.
+	Focused bool
+	Hidden  int
 }
 
 // MaxDrawn is the most steps and controls that a picture is drawn for. A bigger tree stays readable as text, but a
@@ -85,6 +95,9 @@ type Index struct {
 	threats  map[string]*model.Threat
 	controls map[string]*model.Control
 	excluded map[string]bool
+	// rate gives the feasibility level of a rated attack potential on its own, and its points. ok is false when the step
+	// is not rated or the policy has no points.
+	rate func(model.AttackPotential) (level string, points int, ok bool)
 }
 
 // NewIndex reads the records of a workspace.
@@ -101,6 +114,16 @@ func NewIndex(ws *model.Workspace) *Index {
 	}
 	for _, id := range ws.Policy.Controls.Exclude {
 		x.excluded[id] = true
+	}
+	if points := engine.PointsOf(ws.Policy.Feasibility); points != nil {
+		x.rate = func(p model.AttackPotential) (string, int, bool) {
+			v, ok := points(p)
+			if !ok {
+				return "", 0, false
+			}
+			level := engine.LevelOf(ws.Policy.Feasibility, v.Total())
+			return level, v.Total(), level != ""
+		}
 	}
 	return x
 }
@@ -165,12 +188,17 @@ func (w *walker) tree(t model.Tree, how How, parent *Node) {
 // leaf adds a step or a threat scenario that a tree names.
 func (w *walker) leaf(id string, how How, parent *Node) {
 	if s := w.x.steps[id]; s != nil {
-		w.open(KStep, id, s.Name, how, parent, func(n *Node) {
+		n := w.open(KStep, id, s.Name, how, parent, func(n *Node) {
 			w.tree(s.PreparedBy, HowNeeds, n)
 			for _, cid := range s.MitigatedBy {
 				w.control(cid, n)
 			}
 		})
+		if w.x.rate != nil {
+			if level, points, ok := w.x.rate(s.Potential); ok {
+				n.Level, n.Points = level, points
+			}
+		}
 		return
 	}
 	if t := w.x.threats[id]; t != nil {
@@ -191,7 +219,7 @@ func (w *walker) control(id string, step *Node) {
 }
 
 // open adds a node and fills it in, unless it was written out before or is open further up.
-func (w *walker) open(kind Kind, id, name string, how How, parent *Node, fill func(*Node)) {
+func (w *walker) open(kind Kind, id, name string, how How, parent *Node, fill func(*Node)) *Node {
 	n := &Node{Kind: kind, ID: id, Name: name, How: how, Excluded: kind == KControl && w.x.excluded[id]}
 	parent.Kids = append(parent.Kids, n)
 	key := Key(kind, id)
@@ -212,6 +240,7 @@ func (w *walker) open(kind Kind, id, name string, how How, parent *Node, fill fu
 		fill(n)
 		delete(w.stack, key)
 	}
+	return n
 }
 
 // Row is one line of the structure written as text: how deep it is, the word that says how it hangs under

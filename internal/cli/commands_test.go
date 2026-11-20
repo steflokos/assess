@@ -953,3 +953,48 @@ func TestDiagramOfAnAttackTree(t *testing.T) {
 		t.Errorf("the default file of an attack tree: %v", err)
 	}
 }
+
+func TestDiagramOfTheMapAndOfAFlow(t *testing.T) {
+	dir := testproject.Copy(t)
+	r := run(t, "diagram", "-map", "-o", "-", dir)
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.err)
+	}
+	wellFormed(t, "the map", r.out)
+	if !strings.Contains(r.out, `class="am"`) || !strings.Contains(r.out, `data-k="fn:update"`) || strings.Contains(r.out, ">service-link<") {
+		t.Errorf("the map draws the parts, holds the flows as layers and draws no channel: %.300s", r.out)
+	}
+	if !strings.Contains(r.out, `<g class="rk v4">`) || !strings.Contains(r.out, `data-k="ts:update-package-tampering"`) {
+		t.Error("the map shows the risk on the parts and the easiest paths from the calculation")
+	}
+	if r := run(t, "diagram", "-threat", "update-package-tampering", "-focus", "-o", "-", dir); r.code != 0 || !strings.Contains(r.out, `<svg class="ag`) {
+		t.Errorf("a small tree is drawn whole with -focus: exit %d %s", r.code, r.err)
+	}
+	if r := run(t, "diagram", "-focus", "-o", "-", dir); r.code != 2 || !strings.Contains(r.err, "-focus goes with -threat") {
+		t.Errorf("exit %d: %s", r.code, r.err)
+	}
+	r = run(t, "diagram", "-function", "update", "-o", "-", dir)
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.err)
+	}
+	wellFormed(t, "the flow chart", r.out)
+	if !strings.Contains(r.out, `class="af"`) || !strings.Contains(r.out, "The gateway asks the backend for a package") {
+		t.Errorf("the flow chart: %.300s", r.out)
+	}
+	if r := run(t, "diagram", "-function", "nope", "-o", "-", dir); r.code != 2 || !strings.Contains(r.err, "no function with id nope") {
+		t.Errorf("exit %d: %s", r.code, r.err)
+	}
+	if r := run(t, "diagram", "-map", "-function", "update", dir); r.code != 2 || !strings.Contains(r.err, "choose one of") {
+		t.Errorf("exit %d: %s", r.code, r.err)
+	}
+	for _, args := range [][]string{{"-map"}, {"-function", "update"}} {
+		if r := run(t, append(append([]string{"diagram"}, args...), dir)...); r.code != 0 {
+			t.Fatal(r.err)
+		}
+	}
+	for _, f := range []string{"out/map.svg", "out/flow-update.svg"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Errorf("the default file: %v", err)
+		}
+	}
+}

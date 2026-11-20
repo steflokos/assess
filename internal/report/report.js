@@ -149,6 +149,84 @@
     window.addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(() => { fit(); fold(); }, 100); });
     if (wraps.length) fit();
 
+    // ---- the map: the reader picks the flow of a function or a channel, and the map lights up what takes part in it.
+    // A layer of the map lists the elements that take part (data-on) and the data it handles (data-data).
+    const pick = $('#mapsel');
+    const map = $('svg.am');
+    if (pick && map) {
+      const info = $('.mapinfo');
+      const marked = (ids) => (ids || '').split(' ').filter(Boolean);
+      const show = (key) => {
+        $$('.rt.show', map).forEach((g) => g.classList.remove('show'));
+        $$('.el.on, .el.dat, .el.goal', map).forEach((g) => g.classList.remove('on', 'dat', 'goal'));
+        map.classList.remove('atk');
+        const layer = key ? $$('.rt', map).find((g) => g.dataset.k === key) : null;
+        map.classList.toggle('focus', !!layer);
+        if (info) info.textContent = '';
+        if (!layer) return;
+        layer.classList.add('show');
+        const els = $$('.el', map);
+        for (const [cls, ids] of [['on', marked(layer.dataset.on)], ['dat', marked(layer.dataset.data)], ['goal', marked(layer.dataset.goal)]]) {
+          for (const el of els) if (ids.includes(el.dataset.id)) el.classList.add(cls);
+        }
+        map.classList.toggle('atk', layer.dataset.kind === 'threat');
+        // the first part that takes part comes into view in the frame of the map
+        const first = $('.el.on', map);
+        const frame = map.parentElement;
+        if (first && frame) frame.scrollTop += first.getBoundingClientRect().top - frame.getBoundingClientRect().top - 48;
+        if (!info) return;
+        const kind = layer.dataset.kind;
+        const parts = marked(layer.dataset.on).length;
+        const steps = +layer.dataset.steps || 0;
+        const data = marked(layer.dataset.data).length;
+        const n = (k, word) => k + ' ' + word + (k === 1 ? '' : 's');
+        info.append(kind === 'threat' ? n(steps, 'step') + ' on ' + n(parts, 'part') + ', up to the goal outlined in red · '
+          : n(parts, 'part') + ', ' + n(steps, kind === 'function' ? 'step' : 'transfer') + ', ' + n(data, 'data element') + ' · ');
+        const target = { function: ['flow-', 'the flow chart'], threat: ['attack-', 'the attack tree'], channel: ['el-', 'the row of the channel'] }[kind];
+        const a = document.createElement('a');
+        a.href = '#' + target[0] + key.slice(3);
+        a.textContent = target[1];
+        info.append(a);
+      };
+      pick.disabled = false;
+      pick.addEventListener('change', () => show(pick.value));
+      for (const b of $$('button.showmap')) b.hidden = false;
+      document.addEventListener('click', (e) => {
+        const b = e.target.closest && e.target.closest('button.showmap');
+        if (!b) return;
+        pick.value = b.dataset.k;
+        show(b.dataset.k);
+        map.closest('figure').scrollIntoView({ block: 'start' });
+      });
+    }
+    // a part of the map or of a flow chart opens its row in the tables
+    document.addEventListener('click', (e) => {
+      const el = e.target.closest && e.target.closest('svg.am .el[data-id], svg.af .pp[data-id]');
+      if (el && document.getElementById('el-' + el.dataset.id)) location.hash = 'el-' + el.dataset.id;
+    });
+
+    // ---- an attack tree shows the easiest path with the controls, or the one before them
+    // and it can be fitted to the width of the page. It opens with the goal, on the right, in view.
+    for (const d of $$('details.attack')) {
+      d.addEventListener('toggle', () => { const pic = d.open && $('.apic', d); if (pic) pic.scrollLeft = pic.scrollWidth; });
+    }
+    for (const tools of $$('.atools')) {
+      tools.hidden = false;
+      const tree = tools.parentElement;
+      tools.addEventListener('click', (e) => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        if (b.classList.contains('fitw') || b.classList.contains('allw')) {
+          const on = $('.apic', tree).classList.toggle(b.classList.contains('fitw') ? 'fit' : 'all');
+          b.setAttribute('aria-pressed', String(on));
+          return;
+        }
+        if (!b.dataset.p) return;
+        for (const x of $$('button[data-p]', tools)) x.setAttribute('aria-pressed', String(x === b));
+        for (const svg of $$('.apic svg.ag', tree)) { svg.classList.toggle('hl-r', b.dataset.p === 'r'); svg.classList.toggle('hl-b', b.dataset.p === 'b'); }
+      });
+    }
+
     // ---- a picture too wide for the page can be shown at its own size
     for (const zoom of $$('.zoom')) {
       zoom.hidden = false;

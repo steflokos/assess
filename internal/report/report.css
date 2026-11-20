@@ -35,7 +35,9 @@ button:hover { background: var(--raised); }
   backdrop-filter: saturate(1.4) blur(10px);
   border-bottom: 1px solid var(--line);
 }
-.brand { font-weight: 650; color: var(--fg); max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brand { display: flex; align-items: center; gap: .5rem; min-width: 0; font-weight: 650; color: var(--fg); max-width: 36ch; white-space: nowrap; }
+.brand span { overflow: hidden; text-overflow: ellipsis; }
+.brand .logo { flex: none; }
 .brand:hover { text-decoration: none; }
 .kind { color: var(--muted); font-size: .85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tools { margin-left: auto; display: flex; align-items: center; gap: .6rem; }
@@ -192,20 +194,36 @@ td.num, td.lvl { white-space: nowrap; }
 .tree .note { display: inline; margin: 0 0 0 .4rem; }
 .more { margin-top: .25rem; font-size: .82rem; }
 section.part details.attack .atree { padding: .5rem 1rem .9rem; }
-section.part details.attack summary .n { margin-left: auto; white-space: nowrap; font-size: .8rem; }
+section.part details.attack summary .n, section.part details.flow summary .n { margin-left: auto; white-space: nowrap; font-size: .8rem; }
+section.part summary .arisk { flex: none; color: var(--muted); font-size: .8rem; white-space: nowrap; }
 /* the switch between the text and the picture needs no script: the radio that is checked decides what shows */
 .atree > input { position: absolute; opacity: 0; pointer-events: none; }
 .atree > label { display: inline-block; margin: 0 .35rem .6rem 0; padding: .2rem .75rem; border: 1px solid var(--line-2); border-radius: 999px; font-size: .8rem; color: var(--muted); cursor: pointer; }
 .atree > input:checked + label { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 .atree > input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 1px; }
-.apic { display: none; overflow: auto; }
-.alegend { overflow-x: auto; margin: .25rem 0 .5rem; }
+.apic { display: none; overflow: auto; padding: .4rem; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; }
+.apic .ag { margin: 0 auto; }
+.alegend { overflow-x: auto; margin: .25rem 0 .75rem; }
+.alegend .ag { max-width: 100%; height: auto; }
 .atree > .vd:checked ~ .apic { display: block; }
 .atree > .vd:checked ~ .atext { display: none; }
-.ag {
-  --ag-ink: var(--fg); --ag-box: var(--surface); --ag-line: var(--faint); --ag-soft: var(--accent-soft); --ag-accent: var(--accent);
-  --ag-ctl: var(--success); --ag-ctl-bg: var(--ok-bg); --ag-base: var(--warning); --ag-resid: var(--accent); --ag-bypass: var(--danger);
-}
+.atree > .vd:checked ~ .atools:not([hidden]) { display: flex; }
+/* which easiest path the picture shows, and its size: the script adds the tools, the picture shows the path with the controls without them */
+.atools { display: none; float: right; gap: .5rem; margin: 0 0 .6rem; }
+.pathsw { display: inline-flex; border: 1px solid var(--line-2); border-radius: 999px; overflow: hidden; font-size: .8rem; }
+.fitw { font: inherit; font-size: .8rem; padding: .2rem .75rem; border: 1px solid var(--line-2); border-radius: 999px; background: none; color: var(--muted); cursor: pointer; }
+.fitw[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.apic.fit svg { width: 100%; height: auto; }
+.anote { position: sticky; left: 0; margin: 0 0 .5rem; font-size: .8rem; color: var(--muted); }
+.apic .agall { display: none; }
+.apic.all .agall { display: block; }
+.apic.all .agfocus, .apic.all .anote { display: none; }
+.allw { font: inherit; font-size: .8rem; padding: .2rem .75rem; border: 1px solid var(--line-2); border-radius: 999px; background: none; color: var(--muted); cursor: pointer; }
+.allw[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.atools .showmap { margin: 0; }
+.pathsw button { font: inherit; padding: .2rem .7rem; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.pathsw button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.pathsw button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* a value as a pill: risk values 0 to 5 and the levels of impact and feasibility share the colours */
 .v0, .v1, .lvl-Negligible, .lvl-Very-Low { --pb: var(--ok-bg); --pf: var(--ok-fg); }
@@ -247,6 +265,26 @@ pre { margin: 0; padding: 1rem; overflow-x: auto; background: var(--raised); bor
 .figwrap { overflow: auto; max-height: 80vh; background: #ffffff; }
 .figwrap img { display: block; width: max(100%, 900px); height: auto; }
 .actual .figwrap img { width: auto; max-width: none; }
+details.figfold > .figure { margin: 0; border: 0; border-radius: 0 0 10px 10px; box-shadow: none; }
+
+/* the map: it follows the theme, and the reader picks what it shows */
+.map .figwrap { background: var(--surface); }
+.map .figwrap svg { display: block; width: max(100%, 900px); height: auto; }
+.map.actual .figwrap svg { width: auto; max-width: none; }
+.maptools { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); font-size: .85rem; }
+.maptools label { color: var(--muted); }
+.maptools select { font: inherit; max-width: min(100%, 26rem); padding: .2rem .4rem; color: var(--fg); background: var(--surface); border: 1px solid var(--line-2); border-radius: 6px; }
+.mapinfo { color: var(--muted); }
+
+/* the flow of a function */
+.fbody { padding: .6rem 1rem .9rem; }
+.fpic { overflow: auto; margin-bottom: .6rem; }
+.fpic svg { display: block; max-width: none; }
+.ftext { font-size: .85rem; }
+.ftext > div { margin: .15rem 0; }
+.showmap, .pathsw button { font: inherit; font-size: .8rem; }
+.showmap { margin: 0 0 .6rem; padding: .2rem .75rem; border: 1px solid var(--line-2); border-radius: 999px; background: none; color: var(--accent); cursor: pointer; }
+.showmap:hover { background: var(--accent-soft); }
 figcaption { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: .7rem 1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .82rem; }
 .zoom { flex: none; }
 
@@ -291,7 +329,7 @@ figcaption { display: flex; align-items: flex-start; justify-content: space-betw
   thead th { position: static; }
   .tablewrap { content-visibility: visible; overflow: visible; box-shadow: none; }
   section.part details, .figure, dl.facts, .stat { box-shadow: none; }
-  .atree > input, .atree > label, .apic { display: none !important; }
+  .atree > input, .atree > label, .apic, .atools, .showmap, .maptools { display: none !important; }
   .atree > .atext { display: block !important; }
   section.part details::details-content { content-visibility: visible; display: block; }
   section.part summary::before { display: none; }

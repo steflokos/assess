@@ -25,6 +25,22 @@ What is in it:
 - In the web interface: edit the settings, sign in the browser, a warning when someone else changed what you are editing, and create a
   project in an empty folder.
 - `examples/ota`, a finished example project.
+- Attack trees read in the order an attacker works, from left to right up to the goal. A box shows its name and what it
+  is, with the icon of its kind from the web interface, any of and all of sit between the boxes, and the easiest path
+  runs in the colours of the logo, with the controls or before them. The report shows the diagram first, with the risk
+  of each threat scenario in its line.
+- The map: the architecture without the channels, on which the report and the web interface light up the flow of one
+  function or one channel. Each function with a flow has a flow chart with one row for each step. `assess diagram`
+  writes them with `-map` and `-function <id>`.
+- The map shows the analysis: the highest risk with the controls on each asset, and the easiest path of each threat
+  scenario on the parts its steps target, in the order of the attacker. The report and the web interface can show
+  an attack tree on the map.
+- A large attack tree opens on its focus: the easiest paths and their alternatives, folded, with the whole tree one
+  click away (`assess diagram -threat <id> -focus`). Every step shows its own attack feasibility.
+- The pictures in the report and the web interface follow the light and the dark theme and use the colours of
+  assess. A picture written as a file carries the logo, and so does the bar of the report.
+- The script of the report ran in no browser when assess was built from a checkout with Windows line endings, because
+  its hash no longer matched. It is now hashed as the browser reads it.
 
 Known limits of this beta:
 

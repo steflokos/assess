@@ -6,7 +6,7 @@
 {{define "style"}}<style>{{.CSS}}</style>{{end}}
 {{define "script"}}<script>{{.JS}}</script>{{end}}
 {{define "bar"}}<header class="bar">
-<a class="brand" href="#top">{{.Title}}</a>
+<a class="brand" href="#top">{{logo}}<span>{{.Title}}</span></a>
 <span class="kind">Threat analysis and risk assessment</span>
 <span class="tools">
 <input id="filter" type="search" placeholder="Filter the tables   /" aria-label="Filter the rows of all tables" autocomplete="off" spellcheck="false" hidden>
@@ -57,14 +57,23 @@
 {{end}}{{with .Callout}}<p class="callout">{{.}}</p>
 {{end}}{{with .Facts}}{{template "facts" .}}{{end}}{{with .Table}}{{template "table" .}}{{end}}{{with .Details}}<details id="{{.ID}}"><summary>{{with .Key}}<code>{{.}}</code>{{end}}<span>{{.Summary}}</span></summary><pre>{{.Text}}</pre></details>
 {{end}}{{if .Legend}}<div class="alegend">{{attacklegend}}</div>
-{{end}}{{with .Attack}}<details id="{{.ID}}" class="attack"><summary><code>{{.Key}}</code><span>{{.Summary}}</span><span class="n">{{.Steps}} steps, {{.Controls}} controls</span></summary>
+{{end}}{{with .Attack}}<details id="{{.ID}}" class="attack"><summary><code>{{.Key}}</code><span>{{.Summary}}</span><span class="n">{{.Steps}} steps, {{.Controls}} controls</span>{{with .Risk}}<span class="arisk" title="Risk before the controls, and with them"><b class="pill {{.BaseClass}}">{{.Base}}</b> → <b class="pill {{.ResidualClass}}">{{.Residual}}</b></span>{{end}}</summary>
 <div class="atree">
-<input type="radio" class="vt" name="view-{{.ID}}" id="vt-{{.ID}}" checked><label for="vt-{{.ID}}">Tree</label>
-<input type="radio" class="vd" name="view-{{.ID}}" id="vd-{{.ID}}"><label for="vd-{{.ID}}">Diagram</label>
+<input type="radio" class="vd" name="view-{{.ID}}" id="vd-{{.ID}}"{{if .Graph.Drawable}} checked{{end}}><label for="vd-{{.ID}}">Diagram</label>
+<input type="radio" class="vt" name="view-{{.ID}}" id="vt-{{.ID}}"{{if not .Graph.Drawable}} checked{{end}}><label for="vt-{{.ID}}">Tree</label>
+<span class="atools" hidden><span class="pathsw" role="group" aria-label="Which easiest path the diagram shows"><button type="button" data-p="r" aria-pressed="true">Easiest path with the controls</button><button type="button" data-p="b" aria-pressed="false">before the controls</button></span>{{if .Focus}}<button type="button" class="allw" aria-pressed="false">Show everything</button>{{end}}<button type="button" class="fitw" aria-pressed="false">Fit to width</button>{{with .Layer}}<button type="button" class="showmap" data-k="{{.}}" hidden>Show on the map</button>{{end}}</span>
+<div class="apic">{{attacksvg .Graph .Focus}}</div>
 <div class="atext">{{template "cell" .Tree}}</div>
-<div class="apic">{{attacksvg .Graph}}</div>
 </div></details>
-{{end}}{{with .Figure}}<figure class="figure"><div class="figwrap"><img src="{{.Src}}" alt="{{.Alt}}" decoding="async"></div><figcaption><span>{{.Caption}}</span><button class="zoom" type="button" hidden>Actual size</button></figcaption></figure>
+{{end}}{{with .Map}}<figure class="figure map" id="map">
+<div class="maptools"><label for="mapsel">Show on the map</label> <select id="mapsel" disabled><option value="">only the parts</option>{{range .Groups}}<optgroup label="{{.Label}}">{{range .Options}}<option value="{{.Value}}">{{.Text}}</option>{{end}}</optgroup>{{end}}</select> <span class="mapinfo" aria-live="polite"></span></div>
+<div class="figwrap">{{.SVG}}</div><figcaption><span>{{.Caption}}</span><button class="zoom" type="button" hidden>Actual size</button></figcaption></figure>
+{{end}}{{with .Flow}}<details id="{{.ID}}" class="flow"><summary><code>{{.Key}}</code><span>{{.Summary}}</span><span class="n">{{.Steps}} steps</span></summary>
+<div class="fbody"><button type="button" class="showmap" data-k="{{.Layer}}" hidden>Show on the map</button>
+<div class="fpic">{{.SVG}}</div>
+<div class="ftext">{{template "cell" .Text}}</div></div></details>
+{{end}}{{with .Figure}}{{if .Fold}}<details class="figfold"><summary><span>{{.Fold}}</span></summary>
+{{end}}<figure class="figure"><div class="figwrap"><img src="{{.Src}}" alt="{{.Alt}}" decoding="async"></div><figcaption><span>{{.Caption}}</span><button class="zoom" type="button" hidden>Actual size</button></figcaption></figure>{{if .Fold}}</details>{{end}}
 {{end}}{{end}}
 {{define "facts"}}<dl class="facts">
 {{range .}}<div><dt>{{.Label}}</dt><dd{{with .Value.Class}} class="{{.}}"{{end}}>{{template "cell" .Value}}</dd></div>

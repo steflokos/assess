@@ -155,8 +155,42 @@ type Block struct {
 	Table   *Table
 	Details *Details
 	Figure  *Figure
+	Map     *Map
+	Flow    *Flow
 	Attack  *AttackTree
 	Legend  bool // the key of the attack trees
+}
+
+// Map is the architecture without the channels, drawn into the page so that the reader can pick the flow of a function
+// or a channel and see it on the parts: the parts that take part, numbered in the order they do, and an arrow for each
+// transfer. Without the script it shows the parts.
+type Map struct {
+	SVG     template.HTML // drawn by the diagram package, which escapes every text it writes
+	Caption string
+	Groups  []ChoiceGroup // what the reader can pick
+}
+
+// ChoiceGroup is a group of the options of a picker.
+type ChoiceGroup struct {
+	Label   string
+	Options []Choice
+}
+
+// Choice is one option of a picker: the value and what it says.
+type Choice struct {
+	Value, Text string
+}
+
+// Flow is the flow of one function as a block the reader can open: a chart with a row for each step, and the steps as
+// text.
+type Flow struct {
+	ID      string // the anchor, flow-<function>
+	Key     string // the id of the function
+	Summary string // its name
+	Steps   int
+	Layer   string        // the layer of the function on the map
+	SVG     template.HTML // drawn by the diagram package
+	Text    Cell          // the steps as text
 }
 
 // AttackTree is the whole structure of the attack on one threat scenario, as a block the reader can open: the
@@ -169,13 +203,23 @@ type AttackTree struct {
 	Steps, Controls int    // how many are written out in full
 	Tree            Cell   // the structure as lines of text
 	Graph           *attack.Graph
+	Focus           *attack.Graph // the part that the easiest paths go through, for a large tree; nil for a small one
+	Risk            *RiskPair     // nil when the risk is not calculated
+	Layer           string        // the layer of its easiest path on the map, or empty when the map has none
+}
+
+// RiskPair is the risk of a threat scenario before the controls and with them, with the class that colours each value.
+type RiskPair struct {
+	Base, BaseClass         string
+	Residual, ResidualClass string
 }
 
 // Figure is an image with a caption. Src is a data URL, so the page stays one file. Shown in an img element, the
-// image cannot run a script.
+// image cannot run a script. A figure with a Fold is folded under that line until the reader opens it.
 type Figure struct {
 	Alt, Caption string
 	Src          template.URL
+	Fold         string
 }
 
 // Fact is a label with a value, for a definition list.
@@ -352,6 +396,7 @@ const (
 	aElement  = "el-"
 	aAssume   = "assume-"
 	aFunction = "fn-"
+	aFlow     = "flow-"
 	aDamage   = "dmg-"
 	aThreat   = "threat-"
 	aStep     = "step-"

@@ -4,6 +4,7 @@
 package report
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/steflokos/assess/internal/attack"
@@ -16,7 +17,7 @@ const aAttack = "attack-"
 // attackTrees is the part that shows the whole structure of the attack on each threat scenario.
 func (b *builder) attackTrees() Section {
 	s := Section{ID: "attacktrees", Title: "Attack trees", Count: len(b.ws.Threats), Skip: len(b.ws.Threats) == 0,
-		Lead: "One block for each threat scenario shows the whole structure of the attack. A step lists what it needs before it, and the controls on it. A control lists what can bypass it. A step or a control that comes up again is written in full once and marked as seen above after that. The steps and controls on the easiest path are marked, before the controls and with them. Open Diagram to see the same thing as a picture."}
+		Lead: "One block for each threat scenario shows the whole structure of the attack, with its risk before the controls and with them. The diagram reads from left to right, in the order an attacker works, up to the goal on the right. A box needs everything that points into it. A control points into the step it guards: the attacker defeats it, or takes a way around it, which points into the control. The easiest path that the calculation chose runs in the colours of the logo, from blue to cyan at the goal: with the controls or, when you switch, before them. Tree shows the same structure as text: a step lists what it needs and the controls on it, a control lists what can bypass it, and a step or a control that comes up again is written in full once."}
 	s.Blocks = append(s.Blocks, Block{Legend: true})
 	for _, t := range b.ws.Threats {
 		var base, resid *engine.Path
@@ -29,11 +30,28 @@ func (b *builder) attackTrees() Section {
 			}
 		}
 		g := b.atk.Graph(t.ID, base, resid)
+		layer := ""
+		if resid != nil && len(resid.Elems) > 0 && len(b.ws.Components) > 0 {
+			layer = "ts:" + t.ID
+		}
 		s.Blocks = append(s.Blocks, Block{Attack: &AttackTree{
-			ID: aAttack + t.ID, Key: t.ID, Summary: t.Name, Steps: g.Steps, Controls: g.Controls, Tree: b.attackCell(g), Graph: g,
+			ID: aAttack + t.ID, Key: t.ID, Summary: t.Name, Steps: g.Steps, Controls: g.Controls, Tree: b.attackCell(g), Graph: g, Focus: g.Focus(),
+			Risk: attackRisk(b.threat[t.ID]), Layer: layer,
 		}})
 	}
 	return s
+}
+
+// attackRisk is the risk of a threat scenario before the controls and with them, or nil when it is not calculated.
+func attackRisk(r *engine.Result) *RiskPair {
+	if r == nil || r.Risk == nil || r.Risk.Base == nil {
+		return nil
+	}
+	p := &RiskPair{Base: fmt.Sprint(*r.Risk.Base), BaseClass: "v" + clamp(*r.Risk.Base), Residual: "open"}
+	if r.Risk.Residual != nil {
+		p.Residual, p.ResidualClass = fmt.Sprint(*r.Risk.Residual), "v"+clamp(*r.Risk.Residual)
+	}
+	return p
 }
 
 // attackCell writes the structure of a graph as lines of a tree.

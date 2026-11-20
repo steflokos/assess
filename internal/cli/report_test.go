@@ -95,6 +95,9 @@ func TestReportIsOneSelfContainedPage(t *testing.T) {
 		"Fingerprint of the input", "Made by", "assess " + model.ToolVersion,
 		"TEST-001",          // the sources
 		"Contacts", "Scope", // the extra blocks
+		// the map, with a picker for the flow of each function and each channel, the flow chart and the attack tree drawn in the page
+		`<svg class="am"`, `<select id="mapsel"`, `<option value="fn:update">Update the gateway</option>`, `<option value="ch:service-link">`,
+		`<details id="flow-update" class="flow">`, `<svg class="af"`, `data-k="fn:update"`, `<svg class="ag hl-r"`, `<svg class="logo"`, `<g class="rk v4">`, `<option value="ts:api-interface-spoofing">`, `<button type="button" class="showmap" data-k="ts:update-package-tampering" hidden>`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("the report does not say %q", want)

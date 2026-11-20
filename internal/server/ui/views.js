@@ -8,6 +8,7 @@ import { S, rec, nameOf, kindName, kindsName, kindTitle, kindOfId, workflow } fr
 import { choice } from './form.js';
 import { hrefOf, diagnostics, diagnostic, said, diff, effects, conflicts, crumbs, empty, notFound } from './parts.js';
 import { signIteration } from './sign.js';
+import { picture, show, opens, pathSwitch, fitSwitch } from './pictures.js';
 
 // ---- doing what a step of the path asks ---------------------------------------------------------------------------------------------
 export async function act(action, ui) {
@@ -371,14 +372,116 @@ export function reportView() {
     h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: reportURL() }, icon('external', 15), 'Open in a new tab')), frame);
 }
 
-export function diagramView(id, ui) {
-  const picture = h('div', { class: 'diagram' });
-  picture.append(h('img', { alt: id ? 'The attack tree of ' + id : 'The architecture of the item',
-    src: '/diagram.svg?t=' + encodeURIComponent(tokenValue()) + (id ? '&threat=' + encodeURIComponent(id) : '') + '&v=' + Date.now() }));
-  const pick = h('select', { 'aria-label': 'What to draw', onchange: () => ui.go('diagram', ...(pick.value ? [pick.value] : [])) },
-    h('option', { value: '', text: 'The architecture' }), [...S.threats.keys()].map((t) => h('option', { value: t, text: 'Attack tree: ' + nameOf('threat', t) })));
-  pick.value = id || '';
-  return h('div', { class: 'page wide' }, crumbs({ text: 'Diagram' }), h('div', { class: 'phead' }, h('div', { class: 'grow' }, h('h1', { text: 'Diagram' })), h('div', { style: 'min-width: 18rem' }, pick)), picture);
+// The diagram page shows one picture at a time. The map of the architecture is the start: the parts only. The reader picks the flow of
+// a function or a channel to light it up on the map, the picture with every channel at once, or the attack tree of a threat scenario.
+//   #/diagram                   the map
+//   #/diagram/all               every channel in one picture
+//   #/diagram/flow/<function>   the flow on the map, and its chart
+//   #/diagram/channel/<channel> the channel on the map
+//   #/diagram/path/<threat>     the easiest path of a threat scenario on the map
+//   #/diagram/<threat>          the attack tree (also #/diagram/threat/<threat>)
+const DIAGRAM_TEXT = {
+  map: 'The parts of the item, inside and outside its boundary. The number on a part that is an asset is the highest risk of its threat scenarios with the controls. Pick the flow of a function, a channel or the easiest path of a threat scenario to light it up. Click a part to open it.',
+  path: 'The parts that the steps of the easiest path are carried out on, with the controls, numbered in the order of the attacker, with an arrow from each to the next. The part the threat scenario is about is outlined in red.',
+  all: 'Every channel at once, as a rail with a line down to each of its ends. An arrow shows which way data travels in a function flow. The map shows one flow or one channel at a time, which is easier to read.',
+  flow: 'The parts that the flow passes are numbered in the order they first take part, and each transfer is an arrow. A dashed arrow goes to the next step where the flow names no channel. Below, the same flow as a chart with a row for each step.',
+  channel: 'What the channel connects. An arrow head shows where a transfer of a function flow arrives. The data that travels over it has a dashed outline.',
+  threat: 'Read it from left to right, in the order an attacker works, up to the goal on the right. A box needs everything that points into it. A control points into the step it guards: the attacker defeats it, or takes a way around it, which points into the control. The easiest path runs in the colours of the logo, from blue to cyan at the goal. The pill on a step is its attack feasibility on its own.',
+};
+
+export function diagramView(b, c, ui) {
+  let mode = 'map', id = '';
+  if (b === 'all') mode = 'all';
+  else if ((b === 'flow' || b === 'channel' || b === 'threat' || b === 'path') && c) { mode = b; id = c; }
+  else if (b) { mode = 'threat'; id = b; }
+
+  const fns = (S.of.function || []).filter((r) => [].concat((r.attributes || {}).flow || []).length);
+  const pick = h('select', { 'aria-label': 'What to draw', onchange: () => ui.go('diagram', ...(pick.value ? pick.value.split('/') : [])) },
+    h('optgroup', { label: 'Architecture' }, h('option', { value: '', text: 'The map of the parts' }), h('option', { value: 'all', text: 'Every channel in one picture' })),
+    fns.length ? h('optgroup', { label: 'The flow of a function' }, fns.map((r) => h('option', { value: 'flow/' + r.id, text: nameOf('function', r.id) }))) : null,
+    (S.of.channel || []).length ? h('optgroup', { label: 'A channel' }, S.of.channel.map((r) => h('option', { value: 'channel/' + r.id, text: nameOf('channel', r.id) }))) : null,
+    S.threats.size ? h('optgroup', { label: 'The easiest path of a threat scenario, on the map' }, [...S.threats.keys()].map((t) => h('option', { value: 'path/' + t, text: nameOf('threat', t) }))) : null,
+    S.threats.size ? h('optgroup', { label: 'The attack tree of a threat scenario' }, [...S.threats.keys()].map((t) => h('option', { value: 'threat/' + t, text: nameOf('threat', t) }))) : null);
+  pick.value = mode === 'map' ? '' : mode === 'all' ? 'all' : mode + '/' + id;
+
+  const frame = h('div', { class: 'diagram' + (mode === 'all' ? ' light' : '') }, h('div', { class: 'skel', style: 'height: 12rem' }));
+  const info = h('div', { class: 'row tight grow', 'aria-live': 'polite' });
+  const tools = h('div', { class: 'row tight' });
+  const below = h('div', {});
+  // the line above the title says what the picture is, with the icon of its kind, as the page of a record does
+  const what = { map: ['image', 'Map of the parts'], all: ['image', 'Every channel'], flow: [KIND_ICON.function, 'Flow of a function'], channel: [KIND_ICON.channel, 'Channel on the map'],
+    path: [KIND_ICON.threat, 'Easiest path on the map'], threat: [KIND_ICON.threat, 'Attack tree'] }[mode];
+  const page = h('div', { class: 'page wide' }, crumbs({ text: 'Diagram' }),
+    h('div', { class: 'phead' }, h('div', { class: 'grow' }, h('div', { class: 'kindline' }, icon(what[0], 16), h('span', { text: what[1] })),
+      h('h1', { text: mode === 'threat' || mode === 'path' ? nameOf('threat', id) : mode === 'flow' ? nameOf('function', id) : mode === 'channel' ? nameOf('channel', id) : 'Diagram' }),
+      h('p', { class: 'muted', text: DIAGRAM_TEXT[mode] })), h('div', { class: 'pickwide' }, pick)),
+    h('div', { class: 'row dtools' }, info, tools), frame, below);
+
+  const open = (kind, rid, label) => (rec(kind, rid) ? h('a', { class: 'btn small', href: hrefOf('kind', kind, rid) }, label) : null);
+  (async () => {
+    if (mode === 'all') {
+      clear(frame).append(h('img', { alt: 'Every channel of the architecture in one picture', src: '/diagram.svg?t=' + encodeURIComponent(tokenValue()) + '&v=' + Date.now() }));
+      return;
+    }
+    if (mode === 'threat') {
+      // a large tree comes as the part that its easiest paths go through first; the whole of it is a click away
+      const put = (svg) => {
+        clear(frame).append(svg.nodeName === 'svg' ? opens(svg, ui) : svg);
+        frame.scrollLeft = frame.scrollWidth; // the goal is on the right
+        return svg;
+      };
+      const svg = put(await picture('threat=' + encodeURIComponent(id) + '&focus=1'));
+      if (svg.nodeName === 'svg') {
+        const paths = pathSwitch(frame);
+        tools.append(paths);
+        const hidden = +(svg.getAttribute('data-hidden') || 0);
+        if (hidden) {
+          const note = h('span', { class: 'muted small', text: 'The easiest paths and what they could take instead; ' + hidden + (hidden === 1 ? ' more step or control is' : ' more steps and controls are') + ' folded.' });
+          let all = null;
+          const btn = h('button', { class: 'btn small', type: 'button', 'aria-pressed': 'false', onclick: async () => {
+            const on = btn.getAttribute('aria-pressed') !== 'true';
+            btn.setAttribute('aria-pressed', String(on));
+            btn.textContent = on ? 'Show the focus' : 'Show everything';
+            note.hidden = on;
+            if (on && !all) all = await picture('threat=' + encodeURIComponent(id));
+            put(on ? all : svg);
+            const which = paths.querySelector('[aria-pressed="true"]');
+            if (which) which.click(); // the same path as before
+          } }, 'Show everything');
+          info.append(note);
+          tools.append(btn);
+        }
+        tools.append(fitSwitch(frame, false));
+      }
+      const t = S.threats.get(id);
+      if (t && t.risk) info.prepend(h('span', { class: 'muted small', text: 'Risk' }), chip(t.risk.base, 'Risk before the controls'), h('span', { class: 'faint', text: '→' }), chip(t.risk.residual, 'Risk with the controls'));
+      info.append(open('threat', id, 'Open the threat scenario'), h('a', { class: 'btn small', href: hrefOf('calc', id) }, 'Worksheet'),
+        h('a', { class: 'btn small', href: hrefOf('diagram', 'path', id) }, 'Show on the map'));
+      return;
+    }
+    const svg = await picture('map=1');
+    clear(frame).append(svg.nodeName === 'svg' ? opens(svg, ui) : svg);
+    if (svg.nodeName !== 'svg') return;
+    tools.append(fitSwitch(frame, true));
+    if (mode === 'map') return;
+    const shown = show(svg, { flow: 'fn:', channel: 'ch:', path: 'ts:' }[mode] + id);
+    if (!shown) {
+      info.append(h('span', { class: 'muted small', text: { flow: 'This function has no flow yet.', channel: 'This channel is not on the map.', path: 'This threat scenario has no easiest path with the controls yet.' }[mode] }));
+      return;
+    }
+    info.append(h('span', { class: 'muted small', text: shown.text }),
+      mode === 'path' ? h('a', { class: 'btn small', href: hrefOf('diagram', id) }, 'Open the attack tree') : open(mode === 'flow' ? 'function' : 'channel', id, mode === 'flow' ? 'Open the function' : 'Open the channel'));
+    // the first part that takes part comes into view
+    const first = svg.querySelector('.el.on');
+    if (first) frame.scrollTop += first.getBoundingClientRect().top - frame.getBoundingClientRect().top - 48;
+    if (mode === 'flow') {
+      const chart = h('div', { class: 'diagram flowchart' }, h('div', { class: 'skel', style: 'height: 8rem' }));
+      below.append(h('h2', { class: 'sect', text: 'The flow as a chart' }), h('p', { class: 'muted small', text: 'One row for each step, from the top down. The columns are the parts it passes. An arrow is a step that sends over a channel to the part where the next step is; a box is a step that stays where it is.' }), chart);
+      const f = await picture('function=' + encodeURIComponent(id));
+      clear(chart).append(f.nodeName === 'svg' ? opens(f, ui) : f);
+    }
+  })();
+  return page;
 }
 
 async function signDialog(it, ui) {

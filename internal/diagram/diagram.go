@@ -36,6 +36,8 @@ type node struct {
 
 	w, h, x, y float64
 	pills      [][]*node // the data elements, wrapped into rows
+	kids       [][]*node // the components inside, in rows: one row, unless the drawing wraps them
+	extra      float64   // room for the risk on the map
 }
 
 type channel struct {
@@ -71,9 +73,12 @@ type drawing struct {
 	outside  map[string]bool // top-level components outside the item
 	side     map[string]string
 	anchors  map[string]anchor
-	row      map[string]int // the row of the item a top-level component is in
-	arrows   bool           // some channel shows the direction of a transfer
-	crosses  bool           // some line runs over a component it does not touch
+	row      map[string]int      // the row of the item a top-level component is in
+	arrows   bool                // some channel shows the direction of a transfer
+	crosses  bool                // some line runs over a component it does not touch
+	wrap     bool                // the components inside a component go in rows, as the map has them
+	risk     map[string]PartRisk // on the map: the highest risk on each element
+	attacks  map[string]Attack   // on the map: the easiest path of each threat scenario
 	sb       strings.Builder
 }
 
@@ -82,14 +87,7 @@ func SVG(ws *model.Workspace) []byte {
 	if len(ws.Components) == 0 {
 		return nil
 	}
-	d := &drawing{ws: ws, byID: map[string]*node{}, outside: map[string]bool{}, side: map[string]string{},
-		anchors: map[string]anchor{}, row: map[string]int{}}
-	d.build()
-	d.classify()
-	for _, t := range d.tops {
-		d.size(t)
-	}
-	return d.draw()
+	return newDrawing(ws, false, nil).draw()
 }
 
 // ---- the tree ---------------------------------------------------------------------------------
@@ -253,7 +251,7 @@ func ownerID(n *node) string {
 // ---- sizes -----------------------------------------------------------------------------------
 
 func (d *drawing) size(n *node) {
-	w, h := textWidth(n.name, 12)+22, 30.0
+	w, h := textWidth(n.name, 12)+22+n.extra, 30.0
 	rowWidth := max(260, w)
 	var rows [][]*node
 	cur := 0.0
@@ -281,14 +279,23 @@ func (d *drawing) size(n *node) {
 		}
 	}
 	if len(n.comps) > 0 {
-		kw, kh := 10.0, 0.0
 		for _, c := range n.comps {
 			d.size(c)
-			kw += c.w + 10
-			kh = max(kh, c.h)
 		}
-		w = max(w, kw)
-		h += kh + 12
+		n.kids = [][]*node{n.comps}
+		if d.wrap {
+			n.kids = wrapRow(n.comps, wrapWidth(n))
+		}
+		for _, row := range n.kids {
+			kw, kh := 10.0, 0.0
+			for _, c := range row {
+				kw += c.w + 10
+				kh = max(kh, c.h)
+			}
+			w = max(w, kw)
+			h += kh + 10
+		}
+		h += 2
 	}
 	for _, edge := range []string{"top", "bottom"} {
 		total := 0.0
@@ -302,6 +309,37 @@ func (d *drawing) size(n *node) {
 	n.w, n.h = max(w, 120), h+10
 }
 
+// wrapWidth is how wide the rows of the components inside a component may get: less the deeper it sits, so that a
+// component of the item takes a few columns and not the whole width of the picture.
+func wrapWidth(n *node) float64 {
+	depth := 0
+	for p := n.parent; p != nil; p = p.parent {
+		depth++
+	}
+	switch depth {
+	case 0:
+		return 1240
+	case 1:
+		return 600
+	}
+	return 320
+}
+
+// wrapRow puts nodes into rows of at most the given width, with at least one node in each row.
+func wrapRow(ns []*node, width float64) [][]*node {
+	var rows [][]*node
+	x := 10.0
+	for _, c := range ns {
+		if len(rows) == 0 || (x+c.w+10 > width && len(rows[len(rows)-1]) > 0) {
+			rows = append(rows, nil)
+			x = 10
+		}
+		rows[len(rows)-1] = append(rows[len(rows)-1], c)
+		x += c.w + 10
+	}
+	return rows
+}
+
 func (d *drawing) edgeOf(i *node) string {
 	if s, ok := d.side[i.id]; ok {
 		return s
@@ -309,8 +347,8 @@ func (d *drawing) edgeOf(i *node) string {
 	return "bottom"
 }
 
-func pillWidth(p *node) float64 { return textWidth(p.id, 10) + 16 }
-func chipWidth(i *node) float64 { return textWidth(i.id, 10) + 16 }
+func pillWidth(p *node) float64 { return textWidth(p.id, 10) + 16 + p.extra }
+func chipWidth(i *node) float64 { return textWidth(i.id, 10) + 16 + i.extra }
 
 // ---- the drawing -----------------------------------------------------------------------------
 
@@ -510,10 +548,14 @@ func (d *drawing) place(n *node, x, y float64) {
 	if len(n.pills) > 0 {
 		cy += 6
 	}
-	kx := x + 10
-	for _, c := range n.comps {
-		d.place(c, kx, cy)
-		kx += c.w + 10
+	for _, row := range n.kids {
+		kx, kh := x+10, 0.0
+		for _, c := range row {
+			d.place(c, kx, cy)
+			kx += c.w + 10
+			kh = max(kh, c.h)
+		}
+		cy += kh + 10
 	}
 	for _, edge := range []string{"top", "bottom"} {
 		var chips []*node

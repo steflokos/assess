@@ -4,15 +4,19 @@
 package attack
 
 import (
-	"math"
+	"slices"
 	"sort"
 	"strings"
 )
 
-// The picture draws the structure as a graph with the threat scenario on the left, from left to right. A step or a
-// control that comes up more than once is drawn once, with a line from every place that uses it.
+// The picture draws the structure as a graph in the order an attacker works, from left to right: what comes first is
+// on the left and the threat scenario, the goal, is on the right. A line points from what a box needs to the box, so a
+// box needs everything that points into it. A control points into the step it guards, and what bypasses a control
+// points into the control. A step or a control that comes up more than once is drawn once, with a line to every place
+// that uses it.
 //
-// The layout follows the usual layered method, kept small:
+// The layout follows the usual layered method, kept small. It is worked out with the threat scenario on the left, and
+// the finished picture is turned around:
 //
 //  1. A column holds the nodes that are the same number of relations away from the threat scenario, counted on the
 //     longest way, so a line always runs forward.
@@ -29,15 +33,20 @@ import (
 
 // Sizes of the picture, in pixels.
 const (
-	margin   = 20.0
-	colGap   = 64.0 // between two columns: room for the lines to bend
-	rowGap   = 18.0 // between two boxes of a column
-	laneGap  = 11.0 // between a lane of a long line and what is next to it
-	lineH    = 12.0
-	charW    = 6.3 // the width of a letter at 11 px. The standard library has no font metrics
-	wrapAt   = 22  // characters in a line of a label
-	maxLines = 4
-	opSize   = 24.0
+	margin   = 16.0
+	colGap   = 40.0 // between two columns: room for the lines to bend
+	rowGap   = 14.0 // between two boxes of a column
+	laneGap  = 10.0 // between a lane of a long line and what is next to it
+	boxW     = 176.0
+	headY    = 16.0 // the base line of the heading of a box
+	nameY    = 32.0 // the base line of the first line of its name
+	lineH    = 14.0
+	padBelow = 9.0
+	charW    = 6.5 // the width of a letter at 12 px. The standard library has no font metrics
+	wrapAt   = 24  // characters in a line of a name
+	maxLines = 3
+	gateW    = 44.0
+	gateH    = 20.0
 	portStep = 7.0 // the space between two lines that meet the same side of a box
 )
 
@@ -46,28 +55,39 @@ type Box struct {
 	X, Y, W, H float64
 	Kind       Kind
 	ID, Name   string
-	Lines      []string // the label, wrapped
-	Base       bool     // on the easiest path before the controls
-	Resid      bool     // on the easiest path with the controls
+	Head       string   // the word above the name: what the box is
+	Lines      []string // the name, wrapped. For any and all, the words of the operator
+	Root       bool     // the threat scenario the picture is about
+	Level      string   // the attack feasibility of a step on its own
+	Points     int
+	Folded     int  // the steps and controls a box of a focus hides behind it
+	Base       bool // on the easiest path before the controls
+	Resid      bool // on the easiest path with the controls
 	Excluded   bool
 }
 
 // Point is a place in the picture.
 type Point struct{ X, Y float64 }
 
-// Line is a relation of the picture. Pts are the places it passes: where it leaves a box, one place in each column it
-// crosses without stopping (where it enters and leaves the column), and where it reaches the other box. A curve with a level start runs between them.
+// Line is a relation of the picture, from the box that is needed (on the left) to the box that needs it. Pts are the
+// places it passes, from left to right: where it leaves a box, one place in each column it crosses without stopping
+// (where it enters and leaves the column), and where it reaches the other box. A curve with a level start runs between
+// them. Base and Resid say that both of its ends are on the easiest path before the controls or with them.
 type Line struct {
-	From, To int // indexes into Picture.Boxes
-	How      How
-	Pts      []Point
+	From, To    int // indexes into Picture.Boxes
+	How         How
+	Pts         []Point
+	Base, Resid bool
 }
 
 // Picture is the drawing of one graph.
 type Picture struct {
-	W, H  float64
-	Boxes []Box
-	Lines []Line
+	W, H float64
+	// Focused says that the picture is the focus of a larger tree, and Hidden how many steps and controls it leaves out.
+	Focused bool
+	Hidden  int
+	Boxes   []Box
+	Lines   []Line
 }
 
 // vertex is a node of the graph, or a slot that a long line passes through.
@@ -81,14 +101,29 @@ type vertex struct {
 	slotOf int     // for a slot: the line it belongs to
 }
 
-// reach is how far the side of the node is from its middle, at a height dy from the middle: half its width for a box,
-// less for a circle.
-func (v *vertex) reach(dy float64) float64 {
-	if v.n != nil && (v.n.Kind == KAny || v.n.Kind == KAll) {
-		r := v.w / 2
-		return math.Sqrt(max(r*r-dy*dy, 0))
+// reach is how far the side of the node is from its middle: half its width.
+func (v *vertex) reach(float64) float64 { return v.w / 2 }
+
+// heads are the words above the name of a box.
+var heads = map[Kind]string{KThreat: "Threat scenario", KStep: "Attack step", KControl: "Control"}
+
+// head is the word above the name of a node. The threat scenario the picture is about is the goal.
+func head(n *Node, root bool) string {
+	switch {
+	case root:
+		return "Goal · threat scenario"
+	case n.Excluded:
+		return "Control · left out"
 	}
-	return v.w / 2
+	return heads[n.Kind]
+}
+
+// label is the text of a box: the name, or the id when the record has no name.
+func label(n *Node) string {
+	if n.Name != "" {
+		return n.Name
+	}
+	return n.ID
 }
 
 // edge is a piece of a line from one column to the next.
@@ -177,18 +212,17 @@ func (l *layout) build(g *Graph) {
 		}
 	}
 
-	// the size of every node
+	// the size of every node: a box is as wide as every other box, and as tall as its name needs
 	for _, v := range l.vs {
 		switch v.n.Kind {
 		case KAny, KAll:
-			v.w, v.h = opSize, opSize
+			v.w, v.h = gateW, gateH
 		default:
-			lines := wrap(v.n.ID, wrapAt, maxLines)
-			w := 0.0
-			for _, s := range lines {
-				w = max(w, float64(len([]rune(s)))*charW*10/11)
+			lines := wrap(label(v.n), wrapAt, maxLines)
+			v.w, v.h = boxW, nameY+lineH*float64(len(lines)-1)+padBelow
+			if v.n.Folded > 0 {
+				v.h += lineH - 1 // a line that says what it hides
 			}
-			v.w, v.h = w+18, float64(len(lines))*lineH+10
 		}
 	}
 
@@ -437,8 +471,9 @@ func (l *layout) place(g *Graph) *Picture {
 		colX[c] = x
 		x += colW[c] + colGap
 	}
-	p := &Picture{W: x - colGap + margin, H: bottom - top + 2*margin}
+	p := &Picture{W: x - colGap + margin, H: bottom - top + 2*margin, Focused: g.Focused, Hidden: g.Hidden}
 	shift := margin - top
+	base, resid := l.onPath(g.OnBase), l.onPath(g.OnResidual)
 
 	// the boxes, in the order of the nodes
 	box := map[int]int{}
@@ -446,12 +481,16 @@ func (l *layout) place(g *Graph) *Picture {
 		if v.n == nil {
 			continue
 		}
-		b := Box{Kind: v.n.Kind, ID: v.n.ID, Name: v.n.Name, Excluded: v.n.Excluded, Base: g.OnBase(v.n), Resid: g.OnResidual(v.n)}
+		b := Box{Kind: v.n.Kind, ID: v.n.ID, Name: v.n.Name, Excluded: v.n.Excluded, Root: i == 0, Base: base[i], Resid: resid[i],
+			Level: v.n.Level, Points: v.n.Points, Folded: v.n.Folded}
 		switch v.n.Kind {
-		case KAny, KAll:
-			b.Lines = []string{string(v.n.Kind)}
+		case KAny:
+			b.Lines = []string{"any of"}
+		case KAll:
+			b.Lines = []string{"all of"}
 		default:
-			b.Lines = wrap(v.n.ID, wrapAt, maxLines)
+			b.Head = head(v.n, i == 0)
+			b.Lines = wrap(label(v.n), wrapAt, maxLines)
 		}
 		b.W, b.H = v.w, v.h
 		b.X, b.Y = colX[v.layer]+(colW[v.layer]-v.w)/2, v.y+shift-v.h/2
@@ -472,7 +511,7 @@ func (l *layout) place(g *Graph) *Picture {
 			}
 			span := portStep * float64(len(es)-1)
 			if vv.n.Kind == KAny || vv.n.Kind == KAll {
-				span = min(span, opSize-10) // the lines leave a circle close together, on its side
+				span = min(span, gateH-8) // the lines meet an operator close together, on its side
 			}
 			if len(es) > 1 {
 				out[e] = vv.y + shift - span/2 + span*float64(k)/float64(len(es)-1)
@@ -489,7 +528,7 @@ func (l *layout) place(g *Graph) *Picture {
 		reach[i] = side(i, v.in, func(e int) int { return l.es[e].from })
 	}
 	for _, s := range l.spans {
-		ln := Line{From: box[s.from], To: box[s.to], How: s.how}
+		ln := Line{From: box[s.from], To: box[s.to], How: s.how, Base: base[s.from] && base[s.to], Resid: resid[s.from] && resid[s.to]}
 		for k, e := range s.pieces {
 			ed := l.es[e]
 			a, b := l.vs[ed.from], l.vs[ed.to]
@@ -516,7 +555,71 @@ func (l *layout) place(g *Graph) *Picture {
 		}
 		p.Lines = append(p.Lines, ln)
 	}
+	p.turn()
 	return p
+}
+
+// turn mirrors the picture from left to right, so that the threat scenario is on the right and every line runs from
+// what is needed to what needs it.
+func (p *Picture) turn() {
+	for i := range p.Boxes {
+		b := &p.Boxes[i]
+		b.X = p.W - b.X - b.W
+	}
+	for i := range p.Lines {
+		l := &p.Lines[i]
+		for k := range l.Pts {
+			l.Pts[k].X = p.W - l.Pts[k].X
+		}
+		slices.Reverse(l.Pts)
+		l.From, l.To = l.To, l.From
+	}
+}
+
+// onPath says for every vertex whether it is on an easiest path. A step or a control is on it when the path names it.
+// The threat scenario, a threat scenario inside it and an any or all are on it when something under them is on it and
+// they hang under something that is on it, so that the path can be followed from its first step to the goal.
+func (l *layout) onPath(named func(*Node) bool) []bool {
+	n := len(l.vs)
+	kids, parents := make([][]int, n), make([][]int, n)
+	for _, s := range l.spans {
+		kids[s.from] = append(kids[s.from], s.to)
+		parents[s.to] = append(parents[s.to], s.from)
+	}
+	byLayer := make([]int, 0, n)
+	for i, v := range l.vs {
+		if v.n != nil {
+			byLayer = append(byLayer, i)
+		}
+	}
+	// a node is always in a later column than the nodes it hangs under
+	sort.SliceStable(byLayer, func(a, b int) bool { return l.vs[byLayer[a]].layer < l.vs[byLayer[b]].layer })
+	leaf := func(i int) bool { k := l.vs[i].n.Kind; return k == KStep || k == KControl }
+	under := make([]bool, n) // something under it is on the path
+	for k := len(byLayer) - 1; k >= 0; k-- {
+		i := byLayer[k]
+		if leaf(i) {
+			under[i] = named(l.vs[i].n)
+			continue
+		}
+		for _, c := range kids[i] {
+			under[i] = under[i] || under[c]
+		}
+	}
+	on := make([]bool, n)
+	for _, i := range byLayer {
+		switch {
+		case leaf(i):
+			on[i] = under[i]
+		case i == 0:
+			on[i] = under[i]
+		default:
+			for _, p := range parents[i] {
+				on[i] = on[i] || (under[i] && on[p])
+			}
+		}
+	}
+	return on
 }
 
 func (l *layout) fromOf(es []int) []int {
@@ -590,25 +693,32 @@ func (l *layout) settle(c int, neighbours func(*vertex) []int, dist func(a, b in
 	}
 }
 
-// wrap cuts a label into lines of at most width characters, at its hyphens where it can. What does not fit in
-// the last line is cut with an ellipsis.
+// wrap cuts a label into lines of at most width characters: after a space or a hyphen where it can, else in the
+// middle of a word. What does not fit in the last line is cut with an ellipsis.
 func wrap(s string, width, lines int) []string {
+	rs := []rune(strings.TrimSpace(s))
 	var out []string
-	for len(s) > 0 {
-		if len([]rune(s)) <= width {
-			out = append(out, s)
+	for len(rs) > 0 {
+		if len(rs) <= width {
+			out = append(out, string(rs))
+			break
+		}
+		if len(out) == lines-1 {
+			out = append(out, strings.TrimRight(string(rs[:width-1]), " -")+"…")
 			break
 		}
 		cut := width
-		if i := strings.LastIndex(string([]rune(s)[:width]), "-"); i > width/3 {
-			cut = len([]rune(string([]rune(s)[:width])[:i])) + 1
+		for i := width; i > width/3; i-- {
+			if rs[i] == ' ' || rs[i-1] == '-' {
+				cut = i
+				break
+			}
 		}
-		out = append(out, string([]rune(s)[:cut]))
-		s = string([]rune(s)[cut:])
-		if len(out) == lines-1 && len([]rune(s)) > width {
-			out = append(out, string([]rune(s)[:width-1])+"…")
-			break
-		}
+		out = append(out, strings.TrimRight(string(rs[:cut]), " "))
+		rs = []rune(strings.TrimLeft(string(rs[cut:]), " "))
+	}
+	if len(out) == 0 {
+		out = []string{""}
 	}
 	return out
 }

@@ -171,6 +171,20 @@ func TestLargeArchitectures(t *testing.T) {
 			if string(diagram.SVG(ws)) != string(svg) {
 				t.Error("not deterministic")
 			}
+			// the map puts the components inside a component in rows, so it stays about as wide as a screen
+			m := diagram.Map(ws, nil)
+			wellFormed(t, m)
+			for _, c := range comps {
+				if !strings.Contains(string(m), `data-id="`+c+`"`) {
+					t.Errorf("component %s is not on the map", c)
+				}
+			}
+			if w, _ := size(t, m); w > 3200 {
+				t.Errorf("the map is %v wide", w)
+			}
+			if string(diagram.Map(ws, nil)) != string(m) {
+				t.Error("the map is not deterministic")
+			}
 		})
 	}
 }

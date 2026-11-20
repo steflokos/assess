@@ -169,6 +169,19 @@ func TestTheReportAndTheDiagramsComeFromTheCommands(t *testing.T) {
 	if code, body := call(t, ts, "GET", "/diagram.svg?threat=update-package-tampering", ""); code != 200 || !strings.Contains(body, "<svg") {
 		t.Errorf("attack tree: %d", code)
 	}
+	if code, body := call(t, ts, "GET", "/diagram.svg?map=1", ""); code != 200 || !strings.Contains(body, `<svg class="am"`) {
+		t.Errorf("map: %d", code)
+	}
+	if code, body := call(t, ts, "GET", "/diagram.svg?function=update", ""); code != 200 || !strings.Contains(body, `<svg class="af"`) {
+		t.Errorf("flow chart: %d", code)
+	}
+	if code, _ := call(t, ts, "GET", "/diagram.svg?function=-map", ""); code != 400 {
+		t.Errorf("an id that is not an id is refused before a command runs: %d", code)
+	}
+	// the page puts the pictures in and styles them itself
+	if code, body := call(t, ts, "GET", "/tokens.css", ""); code != 200 || !strings.Contains(body, ".ag ") || !strings.Contains(body, ".am ") || !strings.Contains(body, "--am-hl") {
+		t.Errorf("tokens.css: %d", code)
+	}
 }
 
 func TestTheWebInterfaceCanGenerateAndCloseARound(t *testing.T) {

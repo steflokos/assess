@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"math/rand"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -346,6 +347,32 @@ func TestLayoutOfTheTestProject(t *testing.T) {
 		if len(p.Boxes) < g.Steps+g.Controls+1 {
 			t.Errorf("%s: %d boxes for %d steps, %d controls and the threat scenario", r.Threat, len(p.Boxes), g.Steps, g.Controls)
 		}
+		// the picture reads in the order an attacker works: the goal is on the right and a line points from what is needed to
+		// what needs it
+		goal := p.Boxes[0]
+		if !goal.Root || goal.Kind != attack.KThreat || goal.ID != r.Threat {
+			t.Fatalf("%s: the first box is the threat scenario: %+v", r.Threat, goal)
+		}
+		for _, b := range p.Boxes[1:] {
+			if b.X+b.W > goal.X {
+				t.Errorf("%s: %s %s is not left of the goal", r.Threat, b.Kind, b.ID)
+			}
+		}
+		for i, l := range p.Lines {
+			if p.Boxes[l.From].X >= p.Boxes[l.To].X {
+				t.Errorf("%s: line %d runs from right to left", r.Threat, i)
+			}
+		}
+		// the easiest path can be followed to the goal
+		if r.Residual != nil && len(r.Residual.Best.Elems) > 0 {
+			reaches := false
+			for _, l := range p.Lines {
+				reaches = reaches || (l.Resid && l.To == 0)
+			}
+			if !goal.Resid || !reaches {
+				t.Errorf("%s: the easiest path with the controls does not reach the goal", r.Threat)
+			}
+		}
 		again := attack.Layout(g)
 		if fmt.Sprintf("%+v", p) != fmt.Sprintf("%+v", again) {
 			t.Errorf("%s: the same graph must give the same picture", r.Threat)
@@ -391,24 +418,34 @@ func TestSVG(t *testing.T) {
 	p := attack.Layout(g)
 
 	links := func(kind attack.Kind, id string) string { return "#" + string(kind) + "-" + id }
-	svg := p.SVG("The attack on a package", "t1", true, true, links)
+	svg := p.SVG("The attack on a package", true, links)
 	wellFormed(t, svg)
 	for _, want := range []string{
-		`<svg class="ag"`, `role="img"`, `aria-label="The attack on a package"`,
-		`<marker id="t1n"`, `<marker id="t1m"`, `<marker id="t1a"`, // the arrow heads of the three kinds of line
-		"<title>step modify-package-in-transit: Change the package on the network</title>",
-		"<title>control signed-packages", `<a href="#step-modify-package-in-transit">`,
-		`class="key"`, "can be bypassed by",
+		`<svg class="ag hl-r"`, `role="img"`, `aria-label="The attack on a package"`,
+		// the tooltip, and the name written in the box in lines, not only the id
+		"<title>Attack step modify-package-in-transit: Change the package on the network",
+		">Change the package on</tspan>", ">the network</tspan>",
+		"<title>Control signed-packages", `<a href="#step-modify-package-in-transit">`,
+		`data-kind="step" data-id="modify-package-in-transit"`, // a page can open the record on a click
+		// the kind, with the icon of the web interface
+		">GOAL · THREAT SCENARIO</text>", `<g class="ic"`,
+		`class="key"`, "every box that points into it is needed",
 	} {
 		if !strings.Contains(svg, want) {
 			t.Errorf("the picture lacks %s", want)
 		}
 	}
-	// a picture without the key and the arrow heads is the part that a page puts in many times
-	plain := p.SVG("x", "t2", false, false, nil)
+	// the easiest paths are drawn again over the lines in the gradient of the picture, which is its own in the page
+	if !strings.Contains(svg, `<linearGradient id="agp-update-package-tampering"`) ||
+		!regexp.MustCompile(`<g class="pr"><path class="pe" stroke="url\(#agp-update-package-tampering\)"`).MatchString(svg) ||
+		!regexp.MustCompile(`<g class="n [^"]* or"`).MatchString(svg) {
+		t.Error("the lines and the boxes of the easiest path with the controls are marked")
+	}
+	// a picture without the key is the part that a page puts in many times
+	plain := p.SVG("x", false, nil)
 	wellFormed(t, plain)
-	if strings.Contains(plain, "<marker") || strings.Contains(plain, `class="key"`) || strings.Contains(plain, "<a href") {
-		t.Error("no heads, no key, no links when they are not asked for")
+	if strings.Contains(plain, `class="key"`) || strings.Contains(plain, "<a href") {
+		t.Error("no key and no links when they are not asked for")
 	}
 	if len(plain) >= len(svg) {
 		t.Error("smaller without them")
@@ -416,8 +453,11 @@ func TestSVG(t *testing.T) {
 
 	stand := p.Standalone("x")
 	wellFormed(t, stand)
-	if !strings.Contains(stand, "<style>") || !strings.Contains(stand, `fill="#ffffff"`) || strings.Contains(stand, "<a href") {
-		t.Error("a file of its own has its style and a white background and no links")
+	if !strings.Contains(stand, "<style>") || !strings.Contains(stand, `<rect class="bg"`) || !strings.Contains(stand, `fill="#ffffff"`) || strings.Contains(stand, "<a href") {
+		t.Error("a file of its own has its style and a white background that a page can take out, and no links")
+	}
+	if !strings.Contains(stand, `<g class="sig">`) || !strings.Contains(stand, ">assess</text>") || strings.Contains(svg, `class="sig"`) {
+		t.Error("a file of its own is signed with the logo, a picture for a page is not")
 	}
 	wellFormed(t, attack.Legend())
 	if attack.CSS == "" || !strings.Contains(attack.CSS, ".ag") {
@@ -434,7 +474,7 @@ func TestSVGEscapesNames(t *testing.T) {
 		"tara/controls.yaml":         "",
 		"tara/threat-scenarios.yaml": "threat update-package-tampering:\n  name: T\n  damages: unsafe-software-runs\n  steps:\n    or:\n      - s\n",
 	})
-	svg := attack.Layout(graphOf(t, ws, rep, "update-package-tampering")).SVG("x", "t", false, true, nil)
+	svg := attack.Layout(graphOf(t, ws, rep, "update-package-tampering")).SVG("x", false, nil)
 	wellFormed(t, svg)
 	if strings.Contains(svg, "<script>") {
 		t.Error("a name is not markup")
@@ -453,5 +493,123 @@ func wellFormed(t *testing.T, svg string) {
 		} else if err != nil {
 			t.Fatalf("not well formed: %v\n%.300s", err, svg)
 		}
+	}
+}
+
+// A step shows its attack feasibility on its own, rated by the policy.
+func TestStepsCarryTheirFeasibility(t *testing.T) {
+	ws, rep := open(t, nil)
+	g := graphOf(t, ws, rep, "update-package-tampering")
+	steps := 0
+	var walk func(n *attack.Node)
+	walk = func(n *attack.Node) {
+		if n.Kind == attack.KStep {
+			steps++
+			if n.Level == "" || n.Points <= 0 {
+				t.Errorf("step %s has no feasibility: %q %d", n.ID, n.Level, n.Points)
+			}
+		}
+		for _, k := range n.Kids {
+			walk(k)
+		}
+	}
+	walk(g.Root)
+	if steps == 0 {
+		t.Fatal("no steps")
+	}
+	svg := attack.Layout(g).SVG("x", false, nil)
+	if !strings.Contains(svg, `<g class="lv lv-`) || !strings.Contains(svg, "Attack feasibility of this step on its own") {
+		t.Error("the picture shows the feasibility of each step")
+	}
+}
+
+// focusProject is a tree with three ways to the goal: one of eleven easy steps, which is the easiest path, one of
+// sixteen hard steps, and one hard step. One control makes a step of each way harder.
+func focusProject(t *testing.T) *attack.Graph {
+	t.Helper()
+	var steps strings.Builder
+	step := func(id, rating string, needs []string, control string) {
+		fmt.Fprintf(&steps, "step %s:\n  name: Step %s\n  target: backend\n  potential: %s\n  scalability: Single Vehicle\n", id, id, rating)
+		if len(needs) > 0 {
+			steps.WriteString("  preparedby:\n    and:\n")
+			for _, n := range needs {
+				fmt.Fprintf(&steps, "      - %s\n", n)
+			}
+		}
+		if control != "" {
+			fmt.Fprintf(&steps, "  mitigatedby: %s\n", control)
+		}
+		steps.WriteString("\n")
+	}
+	easy, hard := "{time: ET0, expertise: SE0, knowledge: KoIC0, window: WoO0, equipment: Eq0}", "{time: ET4, expertise: SE3, knowledge: KoIC3, window: WoO3, equipment: Eq3}"
+	var as, bs []string
+	for i := 0; i < 10; i++ {
+		as = append(as, fmt.Sprintf("a%d", i))
+		step(as[i], easy, nil, map[bool]string{true: "shared"}[i == 0])
+	}
+	for i := 0; i < 15; i++ {
+		bs = append(bs, fmt.Sprintf("b%d", i))
+		step(bs[i], hard, nil, map[bool]string{true: "shared"}[i == 0])
+	}
+	step("a", easy, as, "")
+	step("b", hard, bs, "")
+	step("c", hard, nil, "shared")
+	ws, rep := open(t, map[string]string{
+		"tara/attack-steps.yaml": steps.String(),
+		"tara/controls.yaml": "control shared:\n  name: A check on the backend\n  target: backend\n" +
+			"  reduction: {time: ET0, expertise: SE0, knowledge: KoIC0, window: WoO1, equipment: Eq0}\n  rationale: It slows the attacker down.\n",
+		"tara/threat-scenarios.yaml": "threat update-package-tampering:\n  name: T\n  damages: unsafe-software-runs\n  steps:\n    or:\n      - a\n      - b\n      - c\n",
+	})
+	return graphOf(t, ws, rep, "update-package-tampering")
+}
+
+func TestTheFocusOfALargeTree(t *testing.T) {
+	g := focusProject(t)
+	if g.Steps != 28 || g.Controls != 1 {
+		t.Fatalf("%d steps and %d controls", g.Steps, g.Controls)
+	}
+	f := g.Focus()
+	if f == nil {
+		t.Fatal("a tree of 28 steps with one easy way has a focus")
+	}
+	// the easiest path, written in full, the second way folded with what it hides, and the third way open, since the
+	// only thing under it, the control, is in the focus already
+	if !f.Focused || f.Steps != 13 || f.Controls != 1 || f.Hidden != 15 {
+		t.Errorf("the focus has %d steps and %d controls and hides %d", f.Steps, f.Controls, f.Hidden)
+	}
+	inFocus := map[string]bool{}
+	var walk func(n *attack.Node)
+	walk = func(n *attack.Node) {
+		inFocus[attack.Key(n.Kind, n.ID)] = true
+		// the control under b0 is drawn on the easiest path, so it is not counted as hidden behind b
+		if n.ID == "b" && n.Folded != 15 {
+			t.Errorf("the hard way hides %d steps and controls", n.Folded)
+		}
+		if n.ID == "c" && (n.Folded != 0 || len(n.Kids) != 1) {
+			t.Errorf("the way that hides nothing new is folded (%d) or lacks its control (%d)", n.Folded, len(n.Kids))
+		}
+		for _, k := range n.Kids {
+			walk(k)
+		}
+	}
+	walk(f.Root)
+	for key := range g.Base {
+		if !inFocus[key] {
+			t.Errorf("%s of the easiest path is not in the focus", key)
+		}
+	}
+	p := attack.Layout(f)
+	checkPicture(t, p)
+	svg := p.SVG("x", false, nil)
+	wellFormed(t, svg)
+	for _, want := range []string{`data-hidden="15"`, "+15 more behind it", `id="agp-update-package-tampering-focus"`} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("the picture of the focus lacks %s", want)
+		}
+	}
+	// a small tree is read whole
+	ws, rep := open(t, nil)
+	if graphOf(t, ws, rep, "update-package-tampering").Focus() != nil {
+		t.Error("a small tree has no focus")
 	}
 }

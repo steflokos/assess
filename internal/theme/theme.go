@@ -81,3 +81,14 @@ func CSS() string {
 	b.WriteString(":root[data-theme=\"dark\"] { color-scheme: dark; }\n")
 	return b.String()
 }
+
+// Light is the colour of a token in the light theme, for a picture that stands alone and has no page around it. It is empty for
+// a name that is not a token.
+func Light(name string) string {
+	for _, t := range Tokens {
+		if t.Name == name {
+			return t.Light
+		}
+	}
+	return ""
+}

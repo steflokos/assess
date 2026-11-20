@@ -15,7 +15,16 @@ assess lint -strict .                     # the rules in rules/
 assess open .                             # what is still open: nothing
 assess report .                           # out/report.html, the whole assessment as one page
 assess diagram .                          # out/architecture.svg
+assess diagram -map .                     # out/map.svg, the parts with the highest risk on each asset
+assess diagram -function update-discovery .   # out/flow-update-discovery.svg, the flow of one function as a chart
+assess diagram -threat update-package-tampering -focus .   # the easiest paths of a large attack tree
+assess serve .                            # the web interface, on this computer only
 ```
+
+In the report and the web interface, the map of the architecture shows only the parts at first. Pick a function to see
+its flow, a channel to see what it connects, or a threat scenario to see its easiest path on the parts, from where the
+attacker starts to the goal. `update-package-tampering` is the largest attack tree here: it opens on its easiest paths,
+with the other ways folded, and Show everything draws all 49 steps and controls.
 
 ## What is in it
 

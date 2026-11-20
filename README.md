@@ -67,6 +67,8 @@ assess generate risks my-tara    # write the risk of each threat scenario to con
 assess explain <threat-id> my-tara   # show how one threat scenario got its numbers
 assess diagram my-tara           # the architecture as one SVG image, out/architecture.svg
 assess diagram -threat <threat-id> my-tara   # the attack tree of one threat scenario as an SVG image
+assess diagram -function <function-id> my-tara   # the flow of one function as a chart, one row for each step
+assess diagram -map my-tara      # the parts of the architecture without the channels, out/map.svg
 assess report my-tara            # the whole assessment as one HTML page, out/report.html
 assess serve my-tara             # a web interface for the project, on this computer only (see "The web interface")
 assess template -o layout.html   # the standard report layout, to start your own from
@@ -403,9 +405,10 @@ point and no randomness. When two paths tie, the one you wrote first wins.
 ## The architecture diagram
 
 `assess diagram` draws the architecture as one SVG image, `out/architecture.svg`. Add `-threat <id>` to draw the
-attack tree of one threat scenario instead (see "Attack trees"). Use `-o file` to write it
-somewhere else, or `-o -` to print it. `assess report` puts the same picture in the architecture section. The
-Go standard library draws it, so you need nothing else. The image has no script in it.
+attack tree of one threat scenario instead (see "Attack trees"), `-function <id>` to draw the flow of one function
+as a chart (see "Maps and flows" below), or `-map` to draw the parts without the channels. Use `-o file` to write it
+somewhere else, or `-o -` to print it. The Go standard library draws it, so you need nothing else. The image has no
+script in it.
 
 assess draws everything you wrote in `item/`: the components with the components, interfaces and data inside
 them, and the channels between them.
@@ -442,6 +445,38 @@ architecture gets crowded. The label widths are estimates, because the Go standa
 metrics. There is no PNG export, so open the SVG in a browser or convert it with another tool. The function
 flows are not drawn, only the direction of their transfers.
 
+### Maps and flows
+
+A picture with every channel at once is complete, but a large architecture makes it hard to read. So the report and
+the web interface start from a quieter picture, the map, and draw one thing at a time on it.
+
+- The map shows the parts only: the components with the components, interfaces and data inside them, inside and
+  outside the item boundary. The components inside a component wrap into rows, so the map stays about as wide as a
+  screen. A part with a strong outline is an asset and a pale one is only context. An external interface has a warm
+  tint, data that is an asset a cool one, and a red dot marks an entry point.
+- Pick the flow of a function, and the map lights up the parts it passes. They are numbered in the order they first
+  take part, and each transfer over a channel is an arrow from the sender to the receiver. A dashed arrow goes to
+  the next step where the flow names no channel. The data that the flow handles gets a dashed outline, and
+  everything else is dimmed.
+- Pick a channel, and the map lights up what it connects. An arrow head shows where a transfer of a function flow
+  arrives. A bus with more than two ends is drawn from a small hub.
+- The map shows the analysis too. A part that is an asset carries the highest risk of its threat scenarios with the
+  controls, in the colour of its value, so the map is a map of the risk as well. Pointing at the number tells the
+  risk before the controls and which threat scenario has it.
+- Pick a threat scenario, and the map draws its easiest path with the controls in red: the parts its steps are
+  carried out on (the `target` of each step), numbered in the order an attacker takes them, with an arrow from each
+  to the next. The part the threat scenario is about is outlined as the goal. A step on a channel lights up the ends
+  of the channel. So you see where an attack enters and how it moves through the architecture.
+- Each function with a flow also has a chart of its own, which reads from the top down, one row for each step. The
+  columns are the parts it passes, kept together under the top-level component that holds them. An arrow is a step
+  that sends over a channel to the part where the next step is. A box is a step that stays where it is. Pointing at
+  a row shows the whole step.
+
+The pictures take their colours from the theme of the page, light or dark, and keep the brand blue of the accent
+for what you picked and for the easiest path. `assess diagram -map`, `assess diagram -function <id>` and
+`assess diagram -threat <id>` write the same pictures as files, signed with the logo of assess in a corner. A file
+has no script, so the map in a file shows the parts only.
+
 ## The report
 
 `assess report` writes the assessment as one HTML page, `out/report.html` in the project. Use `-o file` to
@@ -457,7 +492,10 @@ The script is only a convenience. The page reads the same without it. The script
 - a theme switch for light, dark, or following the system (the default)
 - a highlight for the part of the contents you are in, with its sections open
 - links that open what they point to, such as a folded worksheet or a row that the filter hides
-- a switch for the architecture picture between fitting the page and its actual size
+- the picker of the map, which lights up the flow of a function or a channel (see "Maps and flows"), and a
+  Show on the map button on each flow chart. A click on a part opens its row in the tables
+- a switch for a picture between fitting the page and its actual size
+- a switch for an attack tree between the easiest path with the controls and the one before them
 
 
 The report follows the order of the work:
@@ -465,9 +503,9 @@ The report follows the order of the work:
 - the cover, with the facts of the project and the headline figures. One of them counts the risks at each risk
   level, before any control and with the controls. The others are the goals and claims, the open items and the rules
 - the project information: the sources and the extra blocks of `project.yaml`, if there are any
-- the item definition: the item, the functions, the architecture and the assumptions. The architecture has the
-  diagram, then a table each for components, interfaces, channels and data, and a table that shows what travels
-  over each channel and in which direction
+- the item definition: the item, the functions with a flow chart for each, the architecture and the assumptions.
+  The architecture has the map, the picture with every channel (folded), then a table each for components,
+  interfaces, channels and data, and a table that shows what travels over each channel and in which direction
 - the method and rules in force (the policy). It comes before the analysis, because every value in the analysis
   depends on it
 - the threat analysis and risk assessment. It has the assets and their properties, and the damage scenarios
@@ -504,12 +542,30 @@ is marked as seen above.
 The steps and controls on the easiest path are marked, before the controls and with them. This is the path that
 the calculation chose, so you can see where it goes through the structure.
 
-Each block can be read as text or as a diagram. Choose Tree or Diagram at the top of the block. The diagram is
-drawn by assess as an SVG. The threat scenario is on the left, and each column is one more step away from it. A
-solid line means that the step needs what it points to. A dashed green line goes to a control. A dotted red line
-goes from a control to what can bypass it. A box links to its row when that part is on the page. A line that skips a column
-has its own lane, so it does not run behind a box. A tree with more than 250 steps and controls is not drawn,
-because the picture would be wider than any screen. The switch needs no script, and a printed page shows the text.
+Each block shows the risk before the controls and with them, and can be read as a diagram or as text. Choose
+Diagram or Tree at the top of the block. The diagram is drawn by assess as an SVG, and it reads in the order an
+attacker works: from left to right, up to the threat scenario, the goal, on the right.
+
+- A box says what it is above its name, with the same icon as the web interface: a target for a threat scenario,
+  layers for an attack step and a lock for a control. The colour says the same: a threat scenario is red, an attack
+  step cyan and a control green. The goal has a red outline.
+- A line points from what is needed to what needs it, so a box needs everything that points into it. An any of or
+  all of between them says whether one of those boxes is enough or all of them are needed.
+- A control points into the step it guards: the attacker has to defeat it, or take a way around it. The steps of
+  such a way around point into the control. A control that the policy leaves out is dashed and pale.
+- The easiest path that the calculation chose runs in the colours of the logo, from blue on the left to cyan at
+  the goal, and its boxes have a soft blue fill. It is the path with the controls. With the script, a switch shows
+  the one before the controls instead.
+- The pill on a step is its attack feasibility on its own, from its rating and the points of the policy. So you see
+  why the easiest path is the easiest.
+- A tree of 20 steps and controls or more opens on its focus: the steps and controls of the easiest paths, and next
+  to them what the attacker could take instead, folded. A folded box is dashed and says how many steps and controls
+  it hides. Show everything draws the whole tree. The focus is drawn only when it leaves out at least a quarter.
+- Show on the map draws the easiest path on the architecture (see "Maps and flows").
+
+A box links to its row when that part is on the page. A line that skips a column has its own lane, so it does not
+run behind a box. A tree with more than 250 steps and controls is not drawn, because the picture would be wider
+than any screen. The switch between Diagram and Tree needs no script, and a printed page shows the text.
 
 The same outline is used where the calculation names a path. The feasibility table, `assess explain` and its
 JSON write each step with its controls under it. For a control they say whether the path defeats it at its
@@ -517,7 +573,7 @@ reduction or bypasses it. A control that protects two steps of the path is writt
 path counts it once.
 
 `assess diagram -threat <id>` writes the diagram of one threat scenario as a file of its own, in
-`out/attack-<id>.svg`.
+`out/attack-<id>.svg`. Add `-focus` to write the focus of a large tree instead.
 
 ### Your own layout
 
@@ -939,7 +995,11 @@ What you can do in the page:
 - **See what a record is connected to.** The side of a record page shows its calculation, its attack tree, what it uses and what uses it.
 - **Delete a record.** The page says what depends on it before anything is removed.
 - Let assess write assets, threat scenarios and risks, and close an iteration.
-- See the calculation, the worksheet of each threat scenario, the report and the diagrams.
+- See the calculation, the worksheet of each threat scenario and the report.
+- **Follow a flow or a channel on the map.** The Diagram page starts with the map of the parts. Pick the flow of a function or a
+  channel to light it up (see "Maps and flows"), the picture with every channel, or the attack tree of a threat scenario. The
+  pictures follow the theme of the page, and a click on a part opens its record. The page of a threat scenario shows its attack
+  tree, the page of a function its flow chart, and the page of a channel links to it on the map.
 
 Three more things that the page does:
 

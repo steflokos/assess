@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/steflokos/assess/internal/attack"
+	"github.com/steflokos/assess/internal/diagram"
 	"github.com/steflokos/assess/internal/taxonomy/iso21434"
 	"github.com/steflokos/assess/internal/theme"
 )
@@ -50,7 +52,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /tokens.css", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		io.WriteString(w, theme.CSS())
+		// the palette, and the style of the pictures that the interface puts into its pages
+		io.WriteString(w, theme.CSS()+attack.CSS+"\n"+attack.Theme+"\n"+diagram.CSS+"\n"+diagram.Theme+"\n")
 	})
 
 	// what the project says, as the JSON that every command gives
@@ -200,12 +203,20 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /diagram.svg", s.page(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 		args := []string{"diagram", "-o", "-"}
-		if id := r.URL.Query().Get("threat"); id != "" {
-			if !iso21434.ValidID(id) {
-				writeError(w, http.StatusBadRequest, "id", "the id of a threat scenario is lower case words with hyphens")
-				return
+		for _, which := range []string{"threat", "function"} {
+			if id := r.URL.Query().Get(which); id != "" {
+				if !iso21434.ValidID(id) {
+					writeError(w, http.StatusBadRequest, "id", "the id of a "+which+" is lower case words with hyphens")
+					return
+				}
+				args = append(args, "-"+which, id)
 			}
-			args = append(args, "-threat", id)
+		}
+		if on(r, "map") {
+			args = append(args, "-map")
+		}
+		if on(r, "focus") && r.URL.Query().Get("threat") != "" {
+			args = append(args, "-focus")
 		}
 		s.textCommand(w, r, "image/svg+xml", append(args, s.dir)...)
 	}))

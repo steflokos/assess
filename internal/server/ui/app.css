@@ -209,8 +209,8 @@ input.bad, textarea.bad, select.bad { border-color: var(--danger); }
 .ctx .card { margin: 0; padding: var(--s3) var(--s4); }
 .cgroup + .cgroup { margin-top: var(--s3); }
 .cgroup .label { margin-bottom: 4px; }
-.pic { display: block; border: 1px solid var(--line); border-radius: var(--r2); background: #fff; overflow: hidden; margin-top: var(--s2); }
-.pic img { display: block; width: 100%; height: auto; }
+.pic { display: block; border: 1px solid var(--line); border-radius: var(--r2); background: var(--raised); overflow: hidden; margin-top: var(--s2); padding: 4px; }
+.pic img, .pic svg { display: block; width: 100%; height: auto; }
 .fields { display: grid; }
 .field { margin-bottom: var(--s4); }
 .flabel { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; min-height: 24px; }
@@ -325,8 +325,17 @@ dialog.palette { padding: 0; max-width: min(40rem, 92vw); margin-top: 12vh; over
 .phint { padding: 8px var(--s4); border-top: 1px solid var(--line); }
 
 .frame { width: 100%; height: calc(100vh - var(--bar) - 11rem); min-height: 28rem; border: 1px solid var(--line); border-radius: var(--r3); background: #fff; }
-.diagram { background: #fff; border: 1px solid var(--line); border-radius: var(--r3); padding: var(--s3); overflow: auto; max-height: calc(100vh - var(--bar) - 12rem); }
-.diagram img { display: block; max-width: none; }
+/* a picture follows the theme; only the picture with every channel is drawn for a white page */
+.diagram { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r3); padding: var(--s3); overflow: auto; max-height: calc(100vh - var(--bar) - 14rem); }
+.diagram.light { background: #fff; }
+.diagram img, .diagram svg { display: block; max-width: none; }
+.diagram.fit svg { width: 100%; height: auto; }
+.diagram.flowchart { max-height: none; }
+.dtools { margin: 0 0 var(--s3); align-items: center; }
+.pickwide { min-width: 18rem; max-width: 28rem; }
+.pickwide select { width: 100%; }
+.seg-b[aria-pressed="true"] { background: var(--accent); color: var(--surface); }
+.flowcard .more { margin-top: var(--s2); }
 
 /* ---- plain files, and a folder with no project -------------------------------------------------------------------------------- */
 textarea.filetext { width: 100%; min-height: 24rem; white-space: pre; overflow: auto; tab-size: 2; line-height: 1.55; background: var(--surface); }

@@ -206,46 +206,92 @@ func (b *builder) assumptions() Section {
 
 func (b *builder) functions() Section {
 	t := &Table{Key: true, Head: []string{"Function", "Name", "Part of", "Description", "Flow"}, Names: []string{"id", "name", "inside", "description", "flow"}, Empty: "No functions are written."}
+	var flows []Block
 	for _, f := range b.ws.Functions {
 		part := txt("-")
 		if f.Parent != "" {
 			part = link(f.Parent, aFunction+f.Parent)
 		}
-		flow := Cell{}
-		for i, st := range f.Flow {
-			var where []string
-			if len(st.At) > 0 {
-				where = append(where, "at "+strings.Join(st.At, ", "))
-			}
-			if len(st.Data) > 0 {
-				where = append(where, "data "+strings.Join(st.Data, ", "))
-			}
-			if len(st.Over) > 0 {
-				where = append(where, "over "+strings.Join(st.Over, ", "))
-			}
-			flow.Items = append(flow.Items, Line{Text: fmt.Sprintf("%d. %s", i+1, st.Step), Note: strings.Join(where, "; ")})
-		}
-		if len(flow.Items) == 0 {
-			flow = txt("-")
+		flow := txt("-")
+		if len(f.Flow) > 0 {
+			flow = link(fmt.Sprintf("%d steps", len(f.Flow)), aFlow+f.ID)
+			flows = append(flows, Block{Flow: b.flow(f)})
 		}
 		t.Rows = append(t.Rows, Row{ID: aFunction + f.ID, Cells: []Cell{txt(f.ID), txt(f.Name), part, prose(f.Description), flow}})
 	}
+	blocks := []Block{{Table: t}}
+	if len(flows) > 0 {
+		blocks = append(blocks, Block{Para: "The flow of each function, one row for each step from the top down. The columns are the parts it passes, in the order they first take part. An arrow is a step that sends over a channel to the part where the next step is. A box is a step that stays where it is. Show on the map lights up the same flow on the architecture."})
+		blocks = append(blocks, flows...)
+	}
 	return Section{ID: "functions", Title: "Functions",
 		Lead:   "What the item does. A function can have sub-functions. Its flow lists the steps it takes through the system, in order.",
-		Blocks: []Block{{Table: t}}}
+		Blocks: blocks}
+}
+
+// flow is the block of the flow of a function: the chart and the steps as text.
+func (b *builder) flow(f model.Function) *Flow {
+	text := Cell{}
+	for i, st := range f.Flow {
+		var where []string
+		if len(st.At) > 0 {
+			where = append(where, "at "+strings.Join(st.At, ", "))
+		}
+		if len(st.Data) > 0 {
+			where = append(where, "data "+strings.Join(st.Data, ", "))
+		}
+		if len(st.Over) > 0 {
+			where = append(where, "over "+strings.Join(st.Over, ", "))
+		}
+		text.Items = append(text.Items, Line{Text: fmt.Sprintf("%d. %s", i+1, st.Step), Note: strings.Join(where, "; ")})
+	}
+	name := f.Name
+	if name == "" {
+		name = f.ID
+	}
+	return &Flow{ID: aFlow + f.ID, Key: f.ID, Summary: name, Steps: len(f.Flow), Layer: "fn:" + f.ID,
+		SVG: template.HTML(diagram.Flow(b.ws, f.ID)), Text: text}
 }
 
 func (b *builder) architecture() Section {
 	var blocks []Block
-	if svg := diagram.SVG(b.ws); svg != nil {
-		blocks = []Block{{Figure: &Figure{
+	an := diagram.Analyse(b.ws, b.rep)
+	if svg := diagram.Map(b.ws, an); svg != nil {
+		m := &Map{SVG: template.HTML(svg),
+			Caption: "The parts of the item. Parts with a strong outline are assets and pale ones are only context. External interfaces have a warm tint, and a red dot marks a place where an attacker can start. Everything above the dashed frame is outside the item. The number on a part that is an asset is the highest risk of its threat scenarios with the controls. Pick a function to number the parts it passes in order and to draw each transfer, a channel to see what it connects and what travels over it, or a threat scenario to follow its easiest path: the parts its steps are carried out on, in the order of the attacker, up to the part it is about, outlined in red. Click a part for its row in the tables."}
+		var fns, chs, ats []Choice
+		for _, l := range diagram.Layers(b.ws, an) {
+			c := Choice{Value: l.Key, Text: l.Label()}
+			switch l.Kind {
+			case "function":
+				fns = append(fns, c)
+			case "threat":
+				ats = append(ats, c)
+			default:
+				chs = append(chs, c)
+			}
+		}
+		if len(fns) > 0 {
+			m.Groups = append(m.Groups, ChoiceGroup{Label: "The flow of a function", Options: fns})
+		}
+		if len(chs) > 0 {
+			m.Groups = append(m.Groups, ChoiceGroup{Label: "A channel", Options: chs})
+		}
+		if len(ats) > 0 {
+			m.Groups = append(m.Groups, ChoiceGroup{Label: "The easiest path of a threat scenario", Options: ats})
+		}
+		blocks = append(blocks, Block{Map: m})
+	}
+	if svg := diagram.SVG(b.ws); svg != nil && len(b.ws.Channels) > 0 {
+		blocks = append(blocks, Block{Figure: &Figure{
+			Fold:    "Every channel in one picture",
 			Alt:     "System architecture: the components with their interfaces and data, the channels between them and the item boundary",
-			Caption: "The architecture of the item. Elements with a bold outline are assets and grey ones are only context. External interfaces are orange and a red dot marks a place where an attacker can start. Everything above the dashed frame is outside the item. An arrow shows which way data travels in a function flow.",
+			Caption: "Every channel at once, as a rail with a line down to each of its ends. An arrow shows which way data travels in a function flow. The map above shows one channel or one flow at a time.",
 			Src:     template.URL("data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(svg)),
-		}}}
+		}})
 	}
 	s := Section{ID: "architecture", Title: "Architecture",
-		Lead:   "The parts of the item and how they are connected, as a picture first and then as tables of components, interfaces, channels and data.",
+		Lead:   "The parts of the item and how they are connected: a map of the parts first, on which you can follow a function or a channel, and then tables of the components, interfaces, channels and data.",
 		Blocks: blocks}
 	s.Sub = []Section{b.components(), b.interfaces(), b.channels(), b.dataElements()}
 	tr := b.transfers()

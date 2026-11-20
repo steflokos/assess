@@ -241,6 +241,9 @@ func TestEveryRouteRunsTheCommandItShould(t *testing.T) {
 		{"init", request{method: "POST", path: "/api/init", body: "{}"}, []string{"init", "D"}, ""},
 		{"report", request{path: "/report?t=" + token, noToken: true}, []string{"report", "-o", "-", "D"}, ""},
 		{"diagram", request{path: "/diagram.svg?t=" + token + "&threat=a-b", noToken: true}, []string{"diagram", "-o", "-", "-threat", "a-b", "D"}, ""},
+		{"map", request{path: "/diagram.svg?t=" + token + "&map=1", noToken: true}, []string{"diagram", "-o", "-", "-map", "D"}, ""},
+		{"flow chart", request{path: "/diagram.svg?t=" + token + "&function=a-b", noToken: true}, []string{"diagram", "-o", "-", "-function", "a-b", "D"}, ""},
+		{"focus", request{path: "/diagram.svg?t=" + token + "&threat=a-b&focus=1", noToken: true}, []string{"diagram", "-o", "-", "-threat", "a-b", "-focus", "D"}, ""},
 	}
 	for _, c := range cases {
 		f := &fake{out: doc}
