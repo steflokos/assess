@@ -14,6 +14,7 @@
 package testproject
 
 import (
+	"bytes"
 	"embed"
 	"io/fs"
 	"os"
@@ -28,7 +29,8 @@ const root = "testdata/project"
 //go:embed all:testdata/project
 var files embed.FS
 
-// Copy writes the project into a new folder that is removed when the test ends, and returns the folder.
+// Copy writes the project into a new folder that is removed when the test ends, and returns the folder. The files have
+// LF line endings, also when the checkout has CRLF, so that a test finds the lines it looks for.
 func Copy(t testing.TB) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -48,7 +50,7 @@ func Copy(t testing.TB) string {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, data, 0o644)
+		return os.WriteFile(target, bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), 0o644)
 	})
 	if err != nil {
 		t.Fatalf("copying the test project: %v", err)

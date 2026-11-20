@@ -34,7 +34,7 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 	fl := newFlagSet("generate", stderr)
 	force := fl.Bool("force", false, "replace the file of assets if it exists. Without this flag it is written only once")
 	format := fl.String("format", "text", "output format: text or json")
-	if err := fl.Parse(args); err != nil {
+	if err := parseArgs(fl, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
 		}
@@ -44,22 +44,25 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return exitUsage
 	}
+	if fl.NArg() >= 1 && !slices.Contains([]string{"assets", "threats", "risks"}, fl.Arg(0)) {
+		if near, ok := load.Closest(fl.Arg(0), []string{"assets", "threats", "risks"}); ok {
+			return o.fail("there is nothing to generate called %q. Did you mean %s?", fl.Arg(0), near)
+		}
+	}
 	if fl.NArg() < 1 || !slices.Contains([]string{"assets", "threats", "risks"}, fl.Arg(0)) {
-		fmt.Fprintln(stderr, "usage: assess generate [-force] assets|threats|risks [dir]")
-		return exitUsage
+		return o.fail("say what to generate: assess generate [flags] assets|threats|risks [dir]")
 	}
 	if *force && fl.Arg(0) != "assets" {
-		fmt.Fprintf(stderr, "assess generate: -force applies only to assets")
-		return exitUsage
+		return o.fail("-force applies only to assets")
 	}
-	dir := "."
+	dir := ""
 	switch fl.NArg() {
 	case 1:
+		dir = here(stderr)
 	case 2:
 		dir = fl.Arg(1)
 	default:
-		fmt.Fprintln(stderr, "assess generate: expected at most one directory")
-		return exitUsage
+		return o.fail("expected at most one folder")
 	}
 
 	unlock, err := atomic.Lock(dir, true)
@@ -100,6 +103,10 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(w, "nothing added: %s could not be created\n", plural(len(out.Skipped), "threat scenario"))
 			return o.finish(code, nil, result)
 		}
+		if out.Total == 0 {
+			fmt.Fprintln(w, "nothing to add: no asset has a property yet. Write the assets first with assess generate assets")
+			return o.finish(code, nil, result)
+		}
 		fmt.Fprintf(w, "nothing to add: all %d asset properties of the architecture already have a threat scenario\n", out.Total)
 		return o.finish(code, nil, result)
 	}
@@ -130,6 +137,8 @@ type risksResult struct {
 	Skipped []string      `json:"skipped,omitempty"`
 	Current int           `json:"current"` // risks that were already right
 	Unrated int           `json:"unrated"` // threat scenarios not rated yet, so without a risk
+	// Numbered are the risks that got a uid, because they had none.
+	Numbered []string `json:"numbered,omitempty"`
 }
 
 // changedRisk is a risk whose calculated values were corrected.
@@ -177,7 +186,7 @@ func generateRisks(dir string, res *load.Result, o *output) int {
 	if len(plan.Skipped) > 0 {
 		code = exitFindings // something could not be written: do not let that pass silently
 	}
-	result := risksResult{What: "risks", Added: plan.Added, Skipped: plan.Skipped, Current: plan.Current, Unrated: plan.Unrated, Changed: []changedRisk{}}
+	result := risksResult{What: "risks", Added: plan.Added, Skipped: plan.Skipped, Current: plan.Current, Unrated: plan.Unrated, Changed: []changedRisk{}, Numbered: plan.Numbered}
 	if result.Added == nil {
 		result.Added = []string{}
 	}
@@ -202,6 +211,9 @@ func generateRisks(dir string, res *load.Result, o *output) int {
 	if len(plan.Added) > 0 {
 		fmt.Fprintf(w, "added %s to %s\n", plural(len(plan.Added), "risk"), generate.RisksFile)
 		fmt.Fprintln(w, "  "+strings.Join(plan.Added, ", "))
+	}
+	if len(plan.Numbered) > 0 {
+		fmt.Fprintf(w, "gave a uid to %s that had none, for the links to them\n", plural(len(plan.Numbered), "risk"))
 	}
 	if len(plan.Changed) > 0 {
 		fmt.Fprintf(w, "corrected the values of %s\n", plural(len(plan.Changed), "risk"))

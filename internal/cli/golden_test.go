@@ -4,6 +4,7 @@
 package cli_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -31,7 +32,8 @@ var update = flag.Bool("update", false, "write the golden files again from what 
 
 const exampleDir = "../../examples/ota"
 
-// example copies the example project into a folder of its own, so that a command that writes does not change it.
+// example copies the example project into a folder of its own, so that a command that writes does not change it. The
+// copy has LF line endings, as the files in git have, also when the checkout has CRLF.
 func example(t *testing.T) string {
 	t.Helper()
 	dst := t.TempDir()
@@ -50,12 +52,18 @@ func example(t *testing.T) string {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(dst, rel), data, 0o644)
+		return os.WriteFile(filepath.Join(dst, rel), lf(data), 0o644)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return dst
+}
+
+// lf turns CRLF line endings into LF. A checkout on Windows can have CRLF, but the files in git and what the commands
+// write have LF.
+func lf(data []byte) []byte {
+	return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 }
 
 // golden compares text with the golden file of that name.
@@ -75,7 +83,7 @@ func golden(t *testing.T, name, got string) {
 	if err != nil {
 		t.Fatalf("there is no golden file %s. Write it with: go test ./internal/cli -run Golden -update", path)
 	}
-	want := string(data)
+	want := string(lf(data))
 	if got == want {
 		return
 	}
@@ -113,10 +121,10 @@ func TestTheExampleIsAFinishedProject(t *testing.T) {
 	if r := run(t, "generate", "risks", dir); r.code != 0 || !strings.Contains(r.out, "nothing to write: 49 risks already right") {
 		t.Errorf("the risks of the example are as calculated: %s%s", r.out, r.err)
 	}
-	if r := run(t, "verify", "-strict=false", dir); r.code != 0 || !strings.Contains(r.out, "iteration 1") {
-		t.Errorf("the iteration of the example holds: %s%s", r.out, r.err)
+	if r := run(t, "verify", "-strict=false", dir); r.code != 0 || !strings.Contains(r.out, "iteration 3") {
+		t.Errorf("the iterations of the example hold: %s%s", r.out, r.err)
 	}
-	if r := run(t, "finalize", "-dry-run", dir); r.code != 1 || !strings.Contains(r.err, "nothing has changed since iteration 1") {
+	if r := run(t, "finalize", "-dry-run", dir); r.code != 1 || !strings.Contains(r.err, "nothing has changed since iteration 3") {
 		t.Errorf("the example is finalized as it stands: %s%s", r.out, r.err)
 	}
 	if r := run(t, "report", "-strict", "-o", filepath.Join(t.TempDir(), "r.html"), dir); r.code != 0 {

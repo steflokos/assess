@@ -5,6 +5,7 @@ package model
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -18,7 +19,7 @@ type Policy struct {
 	Controls    ControlPolicy     `yaml:"controls,omitempty" doc:"Which controls count in the calculation."`
 	Feasibility Feasibility       `yaml:"feasibility,omitempty" doc:"How attack potential is added up and turned into a feasibility level."`
 	Impact      ImpactPolicy      `yaml:"impact,omitempty" doc:"Which impact counts for the risk and how the impact of a damage scenario is worked out."`
-	Scalability ScalabilityPolicy `yaml:"scalability,omitempty" doc:"How scalability (Single Vehicle, Limited Batch, Fleet-Wide) changes the risk. If you leave this section out, scalability is ignored and the risk comes straight from the matrix."`
+	Scalability ScalabilityPolicy `yaml:"scalability,omitempty" doc:"How scalability (Single Vehicle, Limited Batch, Fleet-Wide) raises the impact of a damage scenario for a path that reaches more vehicles. If you leave this section out, scalability is ignored and the risk comes straight from the matrix."`
 	Risk        RiskPolicy        `yaml:"risk,omitempty" doc:"How impact and feasibility give a risk value."`
 }
 
@@ -32,6 +33,8 @@ type Feasibility struct {
 	Points  Points      `yaml:"points,omitempty" doc:"Points for each rating key. The five factors of a step add up to its attack potential. Write all five tables, each with every key."`
 	Levels  []Band      `yaml:"levels,omitempty" doc:"Turns attack potential into a feasibility level. The first band that matches from the top wins. Each band except the last gives the highest attack potential it covers. The last band has none."`
 	Combine Combination `yaml:"combine,omitempty" doc:"How the effort of the parts of a path adds up, factor by factor. sum adds the numbers and max takes the largest. Write one table for the attack steps and one for the controls the attacker has to defeat, each with all five factors. At an or, assess always takes the easiest path."`
+	Cap     bool        `yaml:"cap,omitempty" doc:"true stops each factor of a path at the points of the highest key of its table, after the steps and the controls are combined. Steps and controls that add up then cannot rate an attacker beyond the top of the scale, such as more expertise than multiple experts. Leave it out to let the points add up without a limit."`
+	Days    bool        `yaml:"days,omitempty" doc:"true adds up elapsed time as days instead of points, where combine says sum for time. Each key counts as the longest time it covers: ET0 1 day, ET1 7, ET2 30, ET3 180 and ET4 365. The total turns back into the first key that covers it, and the path gets the points of that key. Three steps of a week each are then ET2, about three weeks, and not 1 + 1 + 1 points. Leave it out to add up the points."`
 }
 
 // Combination holds the two tables of combination rules. The steps of a path are
@@ -90,7 +93,8 @@ type Band struct {
 type ImpactPolicy struct {
 	Across       iso21434.Aggregate            `yaml:"across,omitempty" doc:"How the four impact categories of one stakeholder become one level. max takes the worst. sum adds their points and looks the total up in levels."`
 	Between      iso21434.Aggregate            `yaml:"between,omitempty" doc:"How the stakeholders become one level. max takes the worst and is the default. sum adds their points and looks the total up in levels. Every stakeholder that counts, counts the same."`
-	Stakeholders []iso21434.Stakeholder        `yaml:"stakeholders,omitempty" doc:"Whose impact counts for the risk. A stakeholder a damage scenario does not rate is skipped."`
+	Stakeholders []iso21434.Stakeholder        `yaml:"stakeholders,omitempty" doc:"Whose impact counts for the risk: roaduser, oem, supplier or one of parties. A stakeholder a damage scenario does not rate is skipped."`
+	Parties      map[string]string             `yaml:"parties,omitempty" doc:"Stakeholders of your own, besides roaduser, oem and supplier, each a word of small letters with a name, such as fleet: Fleet operator. A damage scenario rates them under impact like the road user, and stakeholders can count them."`
 	Points       map[iso21434.ImpactLevel]*int `yaml:"points,omitempty" doc:"Points of each impact level, for a stage that is sum. Write every level."`
 	Levels       []ImpactBand                  `yaml:"levels,omitempty" doc:"Turns total points back into an impact level, for a stage that is sum. The first band that matches from the top wins. Each band except the last gives the highest total it covers. The last band has none."`
 }
@@ -101,14 +105,11 @@ type ImpactBand struct {
 	Level iso21434.ImpactLevel `yaml:"level" req:"always" doc:"The impact level for this band."`
 }
 
-// ScalabilityPolicy says how scalability enters the risk. The scalability of a
-// path comes from its steps. The risk is looked up for every path and the highest decides.
+// ScalabilityPolicy says how far scalability raises the impact. The scalability of a path is its narrowest step. A damage scenario is
+// rated for one vehicle, so a path that reaches more vehicles raises its impact by the number of levels written here, to Severe at most.
+// The risk is looked up from the raised impact and the feasibility of the path, and the highest over all paths decides.
 type ScalabilityPolicy struct {
-	Mode   iso21434.ScalabilityMode                                                             `yaml:"mode,omitempty" req:"always" doc:"ignored: scalability does not change the risk. escalator: the risk value from the matrix goes up for each scalability (see raise). matrix: there is a separate risk matrix for each scalability (see matrix)."`
-	Of     iso21434.ScalabilityOf                                                               `yaml:"of,omitempty" doc:"Which step of the path sets its scalability. bottleneck is the narrowest step and is the default. initial is the narrowest step that needs nothing before it. broadest is the widest step, which is the worst case."`
-	Raise  map[iso21434.Scalability]*int                                                        `yaml:"raise,omitempty" doc:"Escalator: how much the risk value is raised for each scalability. Write every scalability."`
-	Cap    *int                                                                                 `yaml:"cap,omitempty" doc:"Escalator: the risk value does not go above this. If you leave it out, it is the highest value in risk.matrix. The escalator never lowers a value."`
-	Matrix map[iso21434.Scalability]map[iso21434.ImpactLevel]map[iso21434.FeasibilityLevel]*int `yaml:"matrix,omitempty" doc:"Matrix mode: a whole risk matrix for each scalability, used instead of risk.matrix. Write every combination."`
+	Shift map[iso21434.Reach]*int `yaml:"shift,omitempty" req:"always" doc:"How many impact levels (Negligible, Moderate, Major, Severe) the impact of a damage scenario goes up for a path that reaches a Limited Batch of vehicles, or the whole fleet (Fleet-Wide). Write both. The rating of a damage scenario is for one vehicle, so a path of one vehicle has no shift. Whole numbers from 0 to 3. The impact stops at Severe. If you leave the whole scalability section out, scalability is ignored."`
 }
 
 // RiskPolicy holds the risk matrix and the risk the project accepts.
@@ -253,6 +254,9 @@ func (p *Policy) Problems() []Problem {
 				add(fmt.Sprintf("impact.stakeholders[%d]", i), "impact.stakeholders lists %s twice", s)
 			}
 			seen[s] = true
+			if _, party := im.Parties[string(s)]; !s.Valid() && !party {
+				add(fmt.Sprintf("impact.stakeholders[%d]", i), "impact.stakeholders lists %s, which is not roaduser, oem, supplier or one of impact.parties", s)
+			}
 		}
 		if im.Across == "sum" || im.Between == "sum" {
 			for _, lv := range iso21434.ImpactLevelValues() {
@@ -272,37 +276,36 @@ func (p *Policy) Problems() []Problem {
 		checkBands("impact.levels", len(im.Levels),
 			func(i int) *int { return im.Levels[i].Upto }, func(i int) string { return string(im.Levels[i].Level) })
 	}
+	words := make([]string, 0, len(im.Parties))
+	for word := range im.Parties {
+		words = append(words, word)
+	}
+	sort.Strings(words) // the findings come in the same order every time
+	for _, word := range words {
+		switch name := im.Parties[word]; {
+		case !partyRe.MatchString(word):
+			add("impact.parties."+word, "impact.parties.%s is not a word of small letters and digits that starts with a letter", word)
+		case iso21434.Stakeholder(word).Valid():
+			add("impact.parties."+word, "impact.parties.%s is a stakeholder already. Leave it out of parties", word)
+		case strings.TrimSpace(name) == "":
+			add("impact.parties."+word, "impact.parties.%s has no name", word)
+		}
+	}
 
-	// scalability: a mode once any key is written and what the mode needs
-	sc := p.Scalability
-	if sc.Mode != "" || sc.Of != "" || len(sc.Raise) > 0 || sc.Cap != nil || len(sc.Matrix) > 0 {
-		if sc.Mode == "" {
-			add("scalability", "scalability.mode is missing")
-		}
-		if sc.Mode == "escalator" {
-			for _, sv := range iso21434.ScalabilityValues() {
-				switch v, ok := sc.Raise[iso21434.Scalability(sv)]; {
-				case !ok:
-					add("scalability.raise", "scalability.raise is missing %s, which the escalator needs", sv)
-				case v == nil:
-					add("scalability.raise."+sv, "scalability.raise.%s has no value", sv)
-				case *v < 0:
-					add("scalability.raise."+sv, "scalability.raise.%s must not be negative", sv)
-				}
+	// scalability: the shift for a batch and for the fleet, once the section is written
+	if sc := p.Scalability; len(sc.Shift) > 0 {
+		for _, rc := range []iso21434.Reach{iso21434.ReachLimitedBatch, iso21434.ReachFleetWide} {
+			switch v, ok := sc.Shift[rc]; {
+			case !ok:
+				add("scalability.shift", "scalability.shift is missing %s", rc)
+			case v == nil:
+				add("scalability.shift."+string(rc), "scalability.shift.%s has no value", rc)
+			case *v < 0 || *v > 3:
+				add("scalability.shift."+string(rc), "scalability.shift.%s is a number of impact levels, from 0 to 3", rc)
 			}
 		}
-		if sc.Cap != nil && *sc.Cap < 0 {
-			add("scalability.cap", "scalability.cap must not be negative")
-		}
-		if sc.Mode == "matrix" {
-			for _, sv := range iso21434.ScalabilityValues() {
-				m, ok := sc.Matrix[iso21434.Scalability(sv)]
-				if !ok {
-					add("scalability.matrix", "scalability.matrix.%s is missing, which matrix mode needs", sv)
-					continue
-				}
-				checkMatrix("scalability.matrix."+sv, m)
-			}
+		if lb, fw := sc.Shift[iso21434.ReachLimitedBatch], sc.Shift[iso21434.ReachFleetWide]; lb != nil && fw != nil && *fw < *lb {
+			add("scalability.shift.Fleet-Wide", "scalability.shift.Fleet-Wide is less than Limited Batch. An attack that reaches the fleet reaches a batch too")
 		}
 	}
 
@@ -329,3 +332,7 @@ func asStrings[K ~string](m map[K]*int) map[string]*int {
 	}
 	return out
 }
+
+// partyRe is how the word of a party is written: small letters and digits, starting with a letter, so that it reads like
+// roaduser and cannot be taken for a category of impact.
+var partyRe = regexp.MustCompile(`^[a-z][a-z0-9]*$`)

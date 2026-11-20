@@ -50,7 +50,7 @@ func runFinalize(args []string, stdout, stderr io.Writer) int {
 	date := fl.String("date", "", "the date and time of the iteration as RFC 3339, such as 2026-10-20T09:30:00Z (default: now)")
 	dry := fl.Bool("dry-run", false, "show the iteration and what changed, and write nothing")
 	format := fl.String("format", "text", "output format: text or json")
-	if err := fl.Parse(args); err != nil {
+	if err := parseArgs(fl, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
 		}
@@ -60,7 +60,7 @@ func runFinalize(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return exitUsage
 	}
-	dir, ok := oneDir(fl, "finalize", stderr)
+	dir, ok := oneDir(fl, o)
 	if !ok {
 		return exitUsage
 	}
@@ -71,6 +71,14 @@ func runFinalize(args []string, stdout, stderr io.Writer) int {
 		return o.fail("%q is not a date and time. Use RFC 3339, such as 2026-10-20T09:30:00Z", when)
 	}
 
+	if err := iteration.CheckText("note", *note); err != nil {
+		return o.fail("%v", err)
+	}
+	for _, name := range by {
+		if err := iteration.CheckText("name", name); err != nil {
+			return o.fail("%v", err)
+		}
+	}
 	unlock, err := atomic.Lock(dir, true)
 	if err != nil {
 		return o.fail("%v", err)
@@ -86,7 +94,11 @@ func runFinalize(args []string, stdout, stderr io.Writer) int {
 		return o.fail("%v", err)
 	}
 	if items := report.OpenItems(in); len(items) > 0 {
-		for _, it := range items {
+		for i, it := range items {
+			if i == 20 {
+				fmt.Fprintf(o.text(), "and %d more. assess open lists all of them\n", len(items)-20)
+				break
+			}
 			fmt.Fprintf(o.text(), "[%s] %s: %s\n", it.Code, it.Where, it.Text)
 		}
 		fmt.Fprintf(o.stderr, "assess finalize: %s. Close them first. Nothing was written\n", stillOpen(len(items)))
@@ -94,36 +106,38 @@ func runFinalize(args []string, stdout, stderr io.Writer) int {
 	}
 	its := ws.Iterations.Iterations
 	if problems := iteration.Chain(its); len(problems) > 0 {
-		fmt.Fprintf(o.stderr, "assess finalize: the chain in %s is broken at iteration %d. Run assess verify. Nothing was written\n", load.IterationsFile, problems[0].Number)
-		return o.finish(exitFindings, nil, finalizeResult{})
+		return o.refuse(finalizeResult{}, "the chain in %s is broken at iteration %d. Run assess verify. Nothing was written", load.IterationsFile, problems[0].Number)
 	}
 	last := model.Iteration{}
 	if n := len(its); n > 0 {
 		last = its[n-1]
 		if last.Inputs == in.Meta.Inputs {
-			fmt.Fprintf(o.stderr, "assess finalize: nothing has changed since iteration %d. Nothing was written\n", last.Number)
-			return o.finish(exitFindings, nil, finalizeResult{})
+			return o.refuse(finalizeResult{}, "nothing has changed since iteration %d. Nothing was written", last.Number)
 		}
 	}
 
-	decisions, err := iteration.Decisions(ws, in.Report)
+	decisions, err := iteration.Decisions(ws, in.Report, model.IterationFormat)
 	if err != nil {
 		return o.fail("%v", err)
 	}
 	if len(decisions) == 0 {
-		fmt.Fprintln(o.stderr, "assess finalize: the project has no risk to decide yet. Nothing was written")
-		return o.finish(exitFindings, nil, finalizeResult{})
+		return o.refuse(finalizeResult{}, "the project has no risk to decide yet. Nothing was written")
 	}
 	people := []string(by)
 	if len(people) == 0 {
 		people = append(people, ws.Project.Assessors...)
 	}
 	it := model.Iteration{
-		Number: len(its) + 1, Date: when, By: people, Note: *note, Tool: model.ToolVersion,
+		Number: len(its) + 1, Format: model.IterationFormat, Date: when, By: people, Note: *note, Tool: model.ToolVersion,
 		Inputs: in.Meta.Inputs, Decisions: decisions, Previous: last.Hash,
 	}
 	it.Hash = it.ComputeHash()
 	changes := iteration.Changes(last.Decisions, decisions)
+	if last.Version() != model.IterationFormat { // the digests of an older format are shorter, so compare in its format
+		if same, err := iteration.Decisions(ws, in.Report, last.Version()); err == nil {
+			changes = iteration.Changes(last.Decisions, same)
+		}
+	}
 
 	if !*dry {
 		path := filepath.Join(dir, load.IterationsFile)

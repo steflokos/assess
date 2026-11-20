@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -570,5 +571,163 @@ func TestAPlainFileThatChangedSinceItWasReadIsAConflictAndABadOneIsRefused(t *te
 	}
 	if env, _ := applyJSON(t, dir, write("project.yaml", old, ""), "-dry-run"); !env.OK {
 		t.Errorf("the same text is no change: %s", env.Result)
+	}
+}
+
+func TestAWriteCanNameATemplateThatIsInTheProjectAndMayRepairASettingsFile(t *testing.T) {
+	dir := testproject.Copy(t)
+	if r := run(t, "template", "-o", filepath.Join(dir, "layout.html")); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	config := testproject.Read(t, dir, "assess.yaml")
+	if env, _ := applyJSON(t, dir, write("assess.yaml", config+"template: layout.html\n", ""), "-dry-run"); !env.OK {
+		t.Errorf("the staged project holds the template that assess.yaml names now: %+v", env.Diagnostics)
+	}
+
+	// project.yaml does not parse. Only a text that parses is accepted for it, and the check of the project on disk does not stop that.
+	good := testproject.Read(t, dir, "project.yaml")
+	testproject.Write(t, dir, "project.yaml", good+"oops: [\n")
+	if env, _ := applyJSON(t, dir, write("project.yaml", good, ""), "-dry-run"); !env.OK {
+		t.Errorf("a settings file can be repaired by a write: %+v", env.Diagnostics)
+	}
+	if env, _ := applyJSON(t, dir, write("project.yaml", good+"oops: [\n", ""), "-dry-run"); env.OK {
+		t.Error("a text that still does not parse is refused")
+	}
+}
+
+func TestKeysMustBeInsideTheProject(t *testing.T) {
+	dir := testproject.Copy(t)
+	config := testproject.Read(t, dir, "assess.yaml")
+	testproject.Write(t, dir, "assess.yaml", config+"keys: ../keys\n")
+	if r := run(t, "validate", dir); r.code == 0 || !strings.Contains(r.err+r.out, "keys must name a file or a folder inside the project") {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestAUsageErrorIsAJSONDocumentToo(t *testing.T) {
+	dir := testproject.Copy(t)
+	for _, cmd := range []string{"validate", "lint", "eval", "verify", "open"} {
+		r := run(t, cmd, "-format", "json", dir, "extra")
+		var env envelope
+		if r.code != 2 || json.Unmarshal([]byte(r.out), &env) != nil || env.OK || len(env.Diagnostics) != 1 {
+			t.Errorf("%s: exit %d, stdout %q", cmd, r.code, r.out)
+		}
+	}
+}
+
+// A flag works wherever it is written: before the arguments, between them or after them. After -- every word is an argument.
+func TestFlagsGoAnywhere(t *testing.T) {
+	dir := testproject.Copy(t)
+	for _, args := range [][]string{
+		{"validate", dir, "-format", "json"},
+		{"eval", dir, "-format=json"},
+		{"explain", "update-package-tampering", dir, "-format", "json", "-all"},
+		{"explain", "-all", "update-package-tampering", "-format", "json", dir},
+	} {
+		r := run(t, args...)
+		var env envelope
+		if r.code != 0 || json.Unmarshal([]byte(r.out), &env) != nil || !env.OK {
+			t.Errorf("%v: exit %d\n%s%s", args, r.code, r.out, r.err)
+		}
+	}
+	if r := run(t, "explain", "update-package-tampering", dir, "-all"); r.code != 0 || !strings.Contains(r.out, "path #2") {
+		t.Errorf("-all after the folder is not taken: exit %d\n%s%s", r.code, r.out, r.err)
+	}
+	// after --, a word that looks like a flag is the folder
+	if r := run(t, "validate", "--", "-strict"); r.code == 0 || !strings.Contains(r.out+r.err, "no assess.yaml") {
+		t.Errorf("-- does not end the flags: %+v", r)
+	}
+	// a flag that does not exist is still refused, wherever it is
+	if r := run(t, "validate", dir, "-nope"); r.code != 2 || !strings.Contains(r.err, "flag provided but not defined: -nope") {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestARefusalSaysWhyInTheDocumentAndExportOfNoProjectHasNoNullList(t *testing.T) {
+	dir := twoIterations(t)
+	r := run(t, "finalize", "-format", "json", dir)
+	var env envelope
+	if err := json.Unmarshal([]byte(r.out), &env); err != nil || r.code != 1 || env.OK || len(env.Diagnostics) != 1 || !strings.Contains(env.Diagnostics[0].Message, "nothing has changed since iteration") {
+		t.Errorf("exit %d: %s", r.code, r.out)
+	}
+	if r := run(t, "export", t.TempDir()); !strings.Contains(r.out, `"transfers": []`) || strings.Contains(r.out, "null") {
+		t.Errorf("a program reads a list: %s", r.out)
+	}
+	if r := run(t, "export", "-format", "json", dir); r.code != 0 {
+		t.Errorf("export takes -format json like the others: %+v", r)
+	}
+}
+
+func TestVerifyNamesTheFileThatIsWrong(t *testing.T) {
+	dir := twoIterations(t)
+	config := testproject.Read(t, dir, "assess.yaml")
+	testproject.Write(t, dir, "assess.yaml", config+"keys: ../keys\n")
+	if r := run(t, "verify", dir); r.code != 1 || !strings.Contains(r.err, "assess.yaml cannot be read") || strings.Contains(r.err, "iterations.yaml cannot be read") {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestAProjectFileThatIsALinkOutOfTheProjectIsNeverWritten(t *testing.T) {
+	dir := twoIterations(t)
+	outside := filepath.Join(t.TempDir(), "other.yaml")
+	data, _ := os.ReadFile(filepath.Join(dir, "iterations.yaml"))
+	os.WriteFile(outside, data, 0o644)
+	os.Remove(filepath.Join(dir, "iterations.yaml"))
+	if err := os.Symlink(outside, filepath.Join(dir, "iterations.yaml")); err != nil {
+		t.Skip("links need rights here")
+	}
+	jane := newKeys(t, t.TempDir(), "jane")
+	for _, args := range [][]string{{"finalize", dir}, {"sign", "-key", jane.priv, dir}, {"generate", "risks", dir}} {
+		if r := run(t, args...); r.code == 0 || !strings.Contains(r.out+r.err, "link to a place outside the project") {
+			t.Errorf("%v: %+v", args, r)
+		}
+	}
+	if got, _ := os.ReadFile(outside); string(got) != string(data) {
+		t.Error("the file outside the project was written")
+	}
+}
+
+func TestANewRecordIsNotWrittenInAFolderThatIsALinkOutOfTheProject(t *testing.T) {
+	dir := testproject.Copy(t)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "tara", "sub")); err != nil {
+		t.Skip("links need rights here")
+	}
+	r := run(t, "apply", changeSet(t, "set.json", `{"changes": [{"op": "put", "kind": "control", "id": "new-one", "file": "tara/sub/new.yaml", "attributes": {"name": "New"}}]}`), dir)
+	if r.code == 0 || !strings.Contains(r.err, "link to a place outside the project") {
+		t.Errorf("%+v", r)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Errorf("something was written outside the project: %v", entries)
+	}
+}
+
+// A change set that spans two files is written as a whole. When the second file cannot be written, the first one is not changed
+// either, and no temporary file is left in the project.
+func TestApplyWritesAllFilesOrNone(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a folder cannot be made read only for this user here")
+	}
+	dir := testproject.Copy(t)
+	snapshot := snapshotOf(t, dir)
+	cs := changeSet(t, "two.json", `{"apiVersion": "assess/v1beta1", "changes": [
+  {"op": "put", "kind": "component", "id": "gateway", "attributes": {"description": "The gateway of the vehicle."}},
+  {"op": "put", "kind": "threat", "id": "firmware-image-tampering", "attributes": {"description": "The image is replaced on the way."}}
+]}`)
+	if r := run(t, "apply", "-dry-run", cs, dir); r.code != 0 || !strings.Contains(r.err, "in 2 files") {
+		t.Fatalf("the change set must reach two files\nexit %d\n%s%s", r.code, r.out, r.err)
+	}
+	locked := filepath.Join(dir, "tara")
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+
+	r := run(t, "apply", cs, dir)
+	if r.code == 0 || !strings.Contains(r.err, "Nothing was written") {
+		t.Fatalf("exit %d\n%s%s", r.code, r.out, r.err)
+	}
+	if got := snapshotOf(t, dir); got != snapshot {
+		t.Error("the file that could be written was changed, or a temporary file is left")
 	}
 }

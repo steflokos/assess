@@ -3,19 +3,23 @@
 // (names, what a record uses and what uses it, the search index and the path of the work). All of it comes from export and describe.
 // Nothing is calculated here that assess calculates.
 
-import { api, upper, plural } from './lib.js';
+import { api, upper, plural, slug } from './lib.js';
 
 export const S = {
   desc: null, kinds: {}, apiVersion: 'assess/v1beta1',
   exp: null, diag: [], recs: [], of: {}, byKey: new Map(), threats: new Map(), byFile: new Map(),
   uses: new Map(), usedBy: new Map(), index: [], points: {}, open: [],
-  stamp: '', fatal: '', noProject: false,
+  stamp: '', view: '', fatal: '', noProject: false,
+  sig: '', changed: true, // sig is the project as it was last read, and changed says whether the last read found something new
 };
 
 // load reads the format once and the project every time.
 export async function load() {
-  const [exp, desc] = await Promise.all([api('/api/export'), S.desc ? null : api('/api/describe')]);
+  // The stamp is read first. A file that changes while the rest is read then shows as a change at the next look, and is not lost.
+  const st = await api('/api/stamp');
+  const [exp, desc, view] = await Promise.all([api('/api/export'), S.desc ? null : api('/api/describe'), S.view ? null : api('/api/view')]);
   if (exp.status === 401 || (desc && desc.status === 401)) { S.fatal = 'token'; return; }
+  if (view && view.view) S.view = view.view;
   if (desc) {
     if (!desc.result) { S.fatal = (desc.diagnostics[0] || {}).message || 'The description of the format could not be read.'; return; }
     S.desc = desc.result;
@@ -23,6 +27,9 @@ export async function load() {
     S.kinds = Object.fromEntries(S.desc.kinds.map((k) => [k.kind, k]));
   }
   S.fatal = '';
+  const sig = JSON.stringify([exp.result, exp.diagnostics]);
+  S.changed = sig !== S.sig;
+  S.sig = sig;
   S.exp = exp.result || { records: [] };
   S.diag = exp.diagnostics || [];
   S.noProject = S.diag.some((d) => d.code === 'no-project');
@@ -38,12 +45,27 @@ export async function load() {
   S.points = ((S.exp.policy || {}).feasibility || {}).points || {};
   relate();
   S.index = S.recs.map((r) => ({ kind: r.kind, id: r.id, name: nameOf(r.kind, r.id), hay: (r.id + ' ' + nameOf(r.kind, r.id) + ' ' + kindName(r.kind)).toLowerCase() }));
-  const st = await api('/api/stamp');
   S.stamp = st.stamp || '';
 }
 
 export const rec = (kind, id) => S.byKey.get(kind + ':' + id);
-export const nameOf = (kind, id) => { const r = rec(kind, id); return (r && r.attributes && r.attributes.name) || id; };
+
+// drafts are the records that a form made on the way and that are not written yet, such as an attack step made from the picker of an
+// attack path. They are known to the pickers and the chips of that form, and to nothing else.
+export const drafts = new Map();
+export const nameOf = (kind, id) => {
+  const r = rec(kind, id) || drafts.get(kind + ':' + id);
+  return (r && r.attributes && r.attributes.name) || id;
+};
+
+// freeId makes an id for a new record from its name, with a number after it when the id is taken. It is empty when the name has no
+// letter or digit to make an id of.
+export function freeId(kind, name) {
+  const base = slug(name);
+  let id = base, n = 2;
+  while (base && (S.byKey.has(kind + ':' + id) || drafts.has(kind + ':' + id))) id = base + '-' + n++;
+  return id;
+}
 export const kindName = (k) => (S.kinds[k] ? S.kinds[k].name : k);
 export const kindsName = (k) => { const n = kindName(k); return /s$/.test(n) ? n : n + 's'; };
 export const kindTitle = (k) => upper(kindsName(k));
@@ -52,10 +74,11 @@ export const kindTitle = (k) => upper(kindsName(k));
 export function candidates(kinds) {
   const out = [];
   for (const k of kinds || []) for (const r of S.of[k] || []) out.push({ kind: k, id: r.id, name: nameOf(k, r.id) });
+  for (const d of drafts.values()) if ((kinds || []).includes(d.kind)) out.push({ kind: d.kind, id: d.id, name: nameOf(d.kind, d.id), draft: true });
   return out.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 // kindOfId finds the record that an id names, among the kinds that the attribute may point at.
-export const kindOfId = (id, kinds) => (kinds || []).find((k) => S.byKey.has(k + ':' + id));
+export const kindOfId = (id, kinds) => (kinds || []).find((k) => S.byKey.has(k + ':' + id) || drafts.has(k + ':' + id));
 
 // recordAt finds the record that a place in a file belongs to: the last one that starts at or before the line.
 export function recordAt(file, line) {
@@ -127,10 +150,9 @@ function relate() {
     if (parent) add(r, [parent, r.parent]);
     const of = kindOfId(r.id, info.idOf);
     if (of) add(r, [of, r.id]);
-    // a threat scenario is written <asset>-<stride>
-    for (const s of info.idSuffixes || []) {
-      if (r.id.endsWith('-' + s) && S.byKey.has('asset:' + r.id.slice(0, -(s.length + 1)))) add(r, ['asset', r.id.slice(0, -(s.length + 1))]);
-    }
+    // a threat scenario is written <asset>-<stride>, or <asset>-<stride>.<name>
+    const asset = subjectOf(r.id, info.idSuffixes);
+    if (asset && S.byKey.has('asset:' + asset)) add(r, ['asset', asset]);
   }
 }
 
@@ -140,6 +162,16 @@ function relate() {
 const count = (k) => (S.of[k] || []).length;
 const openCount = (...codes) => S.open.filter((o) => codes.includes(o.code)).length;
 
+// newOpen is what is open after a change and was not open before it. An item is the same item when it is about the same record and
+// has the same code, and for a rule when it is the same rule: its text may say other numbers by then. The lists are compared only
+// when both were worked out. A project with errors has no list, and then everything would look new.
+const openKey = (o) => [o.code, o.kind || '', o.id || '', o.rule || '', o.ref || '', o.where || ''].join('\u0000');
+export function newOpen(before, after) {
+  if (!before || !after) return [];
+  const had = new Set(before.map(openKey));
+  return after.filter((o) => !had.has(openKey(o)));
+}
+
 export function workflow() {
   const results = !!(S.exp && S.exp.results);
   const comps = count('component'), assets = count('asset'), damages = count('damage'), threats = count('threat');
@@ -147,6 +179,8 @@ export function workflow() {
   const notCalc = openCount('not-calculated', 'policy-gap');
   const undecided = openCount('no-treatment');
   const riskGaps = openCount('no-risks', 'risk-missing', 'risk-stale', 'risk-not-calculated');
+  const errors = (S.diag || []).filter((d) => d.severity === 'error').length;
+  const waits = errors > 0 && !results; // the calculation, and so the steps that need it, wait for the errors to be fixed
   const its = (S.exp && S.exp.iterations) || [];
   const last = its[its.length - 1];
   const closed = !!last && last.inputs === (S.exp && S.exp.fingerprint);
@@ -187,7 +221,7 @@ export function workflow() {
     {
       title: 'Decide the risks',
       done: risks > 0 && riskGaps === 0 && undecided === 0 && results,
-      text: risks ? (risks - undecided) + ' of ' + plural(risks, 'risk') + ' have a decision' : 'The risk of each threat scenario, and what you do about it.',
+      text: risks ? (risks - undecided) + ' of ' + plural(risks, 'risk') + (risks === 1 ? ' has' : ' have') + ' a decision' : 'The risk of each threat scenario, and what you do about it.',
       action: !results || !threats ? null
         : (risks === 0 || riskGaps > 0) ? { label: 'Write the risks', generate: 'risks', primary: true }
           : undecided > 0 ? { label: 'Decide ' + undecided + (undecided === 1 ? ' risk' : ' risks'), go: ['decisions'], primary: true }
@@ -196,15 +230,47 @@ export function workflow() {
     {
       title: 'Check, report and close the round',
       done: closed,
-      text: closed ? 'Iteration ' + last.number + ' is closed and nothing changed since.' : S.open.length ? plural(S.open.length, 'item') + (S.open.length === 1 ? ' is' : ' are') + ' still open.' : 'Close the round to keep the decisions in the hash chain.',
-      action: results ? (S.open.length ? { label: 'See what is open', go: ['open'] } : closed ? { label: 'Open the report', go: ['report'] } : { label: 'Close the iteration', finalize: true, primary: true }) : null,
+      text: closed ? 'Iteration ' + last.number + ' is closed and nothing changed since.' : S.open.length ? plural(S.open.length, 'item') + (S.open.length === 1 ? ' is' : ' are') + ' still open.' : 'Close the round to keep your decisions on record.',
+      action: !results ? null : S.open.length ? { label: 'See what is open', go: ['open'] } : closed ? { label: 'Open the report', go: ['report'] }
+        : risks > 0 ? { label: 'Close the iteration', finalize: true, primary: true } : null,
     },
   ];
+  if (waits) {
+    for (const s of list.slice(4)) { // rating, deciding and closing need the calculation
+      if (s.done) continue;
+      s.blocked = true;
+      s.text = 'Waits for the ' + plural(errors, 'error') + ' in the files to be fixed.';
+      s.action = null;
+    }
+  }
   let found = false;
   list.forEach((s, i) => {
     s.n = i + 1;
-    s.state = s.done ? 'done' : !found ? 'now' : 'todo';
+    s.state = s.done ? 'done' : !found && !s.blocked ? 'now' : 'todo'; // a step that waits for the errors is never the next one
     if (!s.done) found = true;
   });
   return list;
 }
+
+// subjectOf is the asset of a threat scenario's id, as SplitID in Go reads it: the id ends with "-<stride>", or has a name of its
+// own after "-<stride>.". It is empty for an id that is neither.
+export function subjectOf(id, suffixes) {
+  for (const s of suffixes || []) if (id.endsWith('-' + s) && id.length > s.length + 1) return id.slice(0, -(s.length + 1));
+  let best = -1;
+  for (const s of suffixes || []) {
+    const i = id.lastIndexOf('-' + s + '.');
+    if (i > 0 && i + s.length + 2 < id.length && i > best) best = i;
+  }
+  return best > 0 ? id.slice(0, best) : '';
+}
+
+// riskLink is the address that opens a risk in the web interface, as RiskLink in Go makes it: from the uid of the risk and the port of
+// assess.yaml, or 8484, so that it stays the same from one run of assess serve to the next. It is empty for a risk without a uid.
+export function riskLink(uid, config) {
+  if (!uid) return '';
+  const port = (config || {}).port || 8484;
+  return 'http://127.0.0.1:' + port + '/#/risk/' + uid;
+}
+
+// riskByUid is the risk that has a uid, or undefined.
+export const riskByUid = (uid) => (S.of.risk || []).find((r) => (r.attributes || {}).uid === uid);

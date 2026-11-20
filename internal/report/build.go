@@ -39,6 +39,11 @@ type builder struct {
 func OpenItems(in Input) []OpenItem {
 	b := newBuilder(in)
 	b.collectOpen()
+	for i, it := range b.open {
+		if r := b.risk[it.ID]; r != nil && r.UID != "" && (it.Kind == "risk" || it.Kind == "threat") {
+			b.open[i].Link = model.RiskLink(b.ws.Config.Port, r.UID)
+		}
+	}
 	return b.open
 }
 
@@ -400,10 +405,10 @@ func (b *builder) collectOpen() {
 			if len(reasons) == 0 {
 				continue // the policy gaps above are the reason
 			}
-			about(add("not-calculated", "Attack feasibility", aThreat+r.Threat, "%s: not calculated: %s", r.Threat, strings.Join(reasons, "; ")), "threat", r.Threat)
+			about(add("not-calculated", "Attack feasibility", aThreat+r.Threat, "%s: not calculated: %s", r.Threat, strings.Join(reasons, ", ")), "threat", r.Threat)
 		}
 		if len(r.RiskIssues) > 0 {
-			about(add("risk-not-calculated", "Risk values", aThreat+r.Threat, "%s: risk not calculated: %s", r.Threat, strings.Join(r.RiskIssues, "; ")), "threat", r.Threat)
+			about(add("risk-not-calculated", "Risk values", aThreat+r.Threat, "%s: risk not calculated: %s", r.Threat, strings.Join(r.RiskIssues, ", ")), "threat", r.Threat)
 		}
 	}
 	for _, d := range b.ws.DamageScenarios {
@@ -539,13 +544,6 @@ func (b *builder) riskLevels() Stat {
 	for _, row := range b.ws.Policy.Risk.Matrix {
 		for _, v := range row {
 			see(v)
-		}
-	}
-	for _, m := range b.ws.Policy.Scalability.Matrix {
-		for _, row := range m {
-			for _, v := range row {
-				see(v)
-			}
 		}
 	}
 	calculated, missing := 0, 0

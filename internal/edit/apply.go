@@ -78,6 +78,12 @@ func DefaultFile(kind string) string {
 		return "tara/controls.yaml"
 	case iso21434.Risk.Word:
 		return generate.RisksFile
+	case iso21434.Goal.Word:
+		return "concept/goals.yaml"
+	case iso21434.Claim.Word:
+		return "concept/claims.yaml"
+	case iso21434.Requirement.Word:
+		return "concept/requirements.yaml"
 	case iso21434.Rule.Word:
 		return "rules/rules.yaml"
 	}
@@ -183,7 +189,7 @@ func Apply(files map[string][]byte, set *Set, source string) (*Outcome, []Proble
 		}
 		a.out.Files[name] = text
 		es, _ := ft.sorted()
-		diffs = append(diffs, unified(ft, es))
+		diffs = append(diffs, unified(ft, refine(ft, es)))
 	}
 	a.out.Diff = strings.Join(diffs, "")
 	return a.out, nil
@@ -390,10 +396,15 @@ func (a *applier) update(r *recNode, p *put) {
 			return
 		case old != nil:
 			lines := attrLines
+			val := q.val
 			if p.cascaded {
 				lines = attrLinesAsWritten
+			} else if old.val.Kind == q.val.Kind && (old.val.Kind == yaml.MappingNode || old.val.Kind == yaml.SequenceNode) {
+				// a block in which one value changes, or a list in which an item does, is written again with the other values as they were:
+				// their style and their comments
+				val, lines = keepWritten(old.val, q.val), attrLinesAsWritten
 			}
-			f.add(old.start-1, old.end-old.start+1, lines(q.name, q.val, r.indent))
+			f.add(old.start-1, old.end-old.start+1, lines(q.name, val, r.indent))
 			changed = append(changed, q.name)
 		default:
 			inserted = append(inserted, q.name)
@@ -566,6 +577,12 @@ func (a *applier) insertTop(p *put, done map[*put]bool) {
 	}
 	f := a.texts[name]
 	if f == nil {
+		for other := range a.texts {
+			if strings.EqualFold(other, name) {
+				a.probs = append(a.probs, Problem{p.line, p.col, fmt.Sprintf("%s is the same file as %s on a disk that does not tell capital letters apart. Use %s", name, other, other)})
+				return
+			}
+		}
 		f = &fileText{name: name, eol: "\n", isNew: true}
 		if m := schema.Modeline(name); m != "" {
 			f.lines = strings.Split(strings.TrimRight(m, "\n"), "\n")
@@ -595,6 +612,23 @@ func (a *applier) listKids(p *put, file string) {
 		a.out.Created = append(a.out.Created, Ref{Kind: kid.kind, ID: kid.id, File: file})
 		a.listKids(kid, file)
 	}
+}
+
+// refine narrows the edits for the diff that a person reads. An attribute is replaced as a whole, so a block of thirty lines in which
+// one value changes is one edit of thirty lines. The diff shows the lines that differ, and the lines that stay as context.
+func refine(f *fileText, es []edit) []edit {
+	var out []edit
+	for _, e := range es {
+		if e.n == 0 || len(e.text) == 0 {
+			out = append(out, e)
+			continue
+		}
+		for _, r := range lineEdits(f.lines[e.at:e.at+e.n], e.text) {
+			r.at += e.at
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // unified writes the edits of one file as a unified diff, with two lines of context.

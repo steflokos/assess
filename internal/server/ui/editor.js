@@ -3,11 +3,11 @@
 // run of assess apply first. The page shows the errors with their place in the files, the lines that would change and what the change
 // does to the calculation. Only apply writes.
 
-import { h, put, clear, plural, debounce, ask, toast, api, chip, upper } from './lib.js';
+import { h, put, clear, plural, debounce, ask, toast, api, chip, upper, mod, copyText } from './lib.js';
 import { icon, KIND_ICON } from './icons.js';
-import { S, rec, nameOf, kindName, kindTitle } from './data.js';
+import { S, rec, nameOf, kindName, kindTitle, freeId, riskLink } from './data.js';
 import { recordForm, chipPicker, readOnly, inSchemaOrder, shell } from './form.js';
-import { hrefOf, diagnostics, diff, effects, conflicts, crumbs, notFound } from './parts.js';
+import { hrefOf, diagnostics, diff, effects, conflicts, crumbs, notFound, opened } from './parts.js';
 import { picture } from './pictures.js';
 
 const changeSet = (changes) => ({ apiVersion: S.apiVersion, changes });
@@ -23,7 +23,7 @@ export function editor(kind, id, isNew, ui) {
   const baseline = Object.assign({}, original);
 
   // ---- the id and the parent of a new record
-  let idCtl = null, parentCtl = null;
+  let idCtl = null, parentCtl = null, byHand = false;
   const top = [];
   if (isNew) {
     const taken = new Set((S.of[kind] || []).map((r) => r.id));
@@ -32,10 +32,15 @@ export function editor(kind, id, isNew, ui) {
       const pool = idCtl;
       idCtl = { node: pool.node, get: () => { const v = pool.get(); return v && !taken.has(v) ? v : undefined; } };
     } else {
-      const input = h('input', { type: 'text', class: 'mono', placeholder: info.heading.replace(/^\S+\s/, ''), spellcheck: 'false', 'aria-label': 'Id', oninput: () => changed() });
-      idCtl = { node: input, get: () => input.value.trim() || undefined };
+      const input = h('input', { type: 'text', class: 'mono', placeholder: 'Made from the name', spellcheck: 'false', 'aria-label': 'Id', oninput: () => { byHand = true; changed(); } });
+      idCtl = { node: input, get: () => input.value.trim() || undefined, focus: () => input.focus(), fill: (name) => {
+        if (byHand) return;
+        input.value = freeId(kind, name);
+      } };
     }
-    top.push(shell('Id', true, 'Written as ' + info.heading + '. ' + (info.idOf && info.idOf.length ? 'It is the id of the ' + info.idOf.join(' or ') + ' that this record is about.' : 'Lower case words with hyphens.'), idCtl.node));
+    top.push(shell('Id', true, info.idOf && info.idOf.length
+      ? 'It is the id of the ' + info.idOf.join(' or ') + ' that this record is about.'
+      : 'The short name that other records use to refer to this one. It is made from the name, and you can write your own. Letters, digits, hyphens, dots and underscores.', idCtl.node));
     if (info.parents && info.parents.length) {
       parentCtl = chipPicker({ kinds: info.parents, multiple: false, value: undefined, placeholder: info.topLevel ? 'Not inside another record' : 'Choose…', label: 'Parent', onChange: () => changed() });
       top.push(shell('Written inside', !info.topLevel, 'The record that this one is part of: ' + info.parents.join(' or ') + '.', parentCtl.node));
@@ -45,13 +50,15 @@ export function editor(kind, id, isNew, ui) {
   // ---- checking and saving
   const status = h('div', { 'aria-live': 'polite' });
   const save = h('button', { class: 'btn primary', type: 'button', disabled: true }, isNew ? 'Create' : 'Save');
-  const discard = h('button', { class: 'btn', type: 'button', onclick: () => { ui.setDirty(false); ui.render(); } }, isNew ? 'Cancel' : 'Discard changes');
-  let seq = 0;
+  const discard = h('button', { class: 'btn', type: 'button', onclick: () => { ui.setDirty(false); if (isNew) ui.go('kind', kind); else ui.render(); } }, isNew ? 'Cancel' : 'Discard changes');
+  let seq = 0, waiting = false;
   const form = recordForm(kind, original, () => changed());
 
   const build = () => {
     const { attrs, invalid } = form.changes();
     if (invalid) return { error: 'One of the fields holds text that is not valid JSON.' };
+    // the records that a picker made on the way, such as an attack step, are written with the record
+    const made = form.made(attrs);
     const n = Object.keys(attrs).length;
     if (isNew) {
       const newId = idCtl.get();
@@ -59,11 +66,11 @@ export function editor(kind, id, isNew, ui) {
       const change = { op: 'put', kind, id: newId, attributes: attrs, new: true };
       const parent = parentCtl && parentCtl.get();
       if (parent) change.parent = parent;
-      return { set: changeSet([change]), id: newId, n };
+      return { set: changeSet([...made, change]), id: newId, n: n + made.length, made };
     }
     if (!n) return { none: true };
     const was = Object.fromEntries(Object.keys(attrs).map((k) => [k, baseline[k] === undefined ? null : baseline[k]]));
-    return { set: changeSet([{ op: 'put', kind, id, attributes: attrs, was }]), id, n, attrs };
+    return { set: changeSet([...made, { op: 'put', kind, id, attributes: attrs, was }]), id, n: n + made.length, attrs, made };
   };
 
   const check = async () => {
@@ -71,10 +78,11 @@ export function editor(kind, id, isNew, ui) {
     const b = build();
     clear(status);
     save.disabled = true;
-    if (b.error) { status.append(h('div', { class: 'alert info', text: b.error })); return; }
-    if (b.none) { status.append(h('p', { class: 'muted small', text: 'No changes yet.' })); save.textContent = 'Save'; return; }
+    if (b.error) { waiting = false; status.append(h('div', { class: 'alert info', text: b.error })); return; }
+    if (b.none) { waiting = false; ui.setDirty(false); status.append(h('p', { class: 'muted small', text: 'No changes yet.' })); save.textContent = 'Save'; return; }
     const env = await api('/api/apply?dry=1', { method: 'POST', body: b.set });
     if (mine !== seq) return; // a newer check is on its way
+    waiting = false
     clear(status);
     const errors = (env.diagnostics || []).filter((d) => d.severity === 'error');
     const clash = (env.result || {}).conflicts || [];
@@ -91,6 +99,9 @@ export function editor(kind, id, isNew, ui) {
   };
   const checkLater = debounce(check, 450);
   function changed() {
+    seq++; // an answer to an earlier check is not about this text any more
+    waiting = true;
+    if (idCtl && idCtl.fill) idCtl.fill(form.changes().attrs.name);
     ui.setDirty(true);
     clear(status);
     status.append(h('p', { class: 'muted small', text: 'Checking…' }));
@@ -111,6 +122,7 @@ export function editor(kind, id, isNew, ui) {
   }
 
   async function doSave() {
+    if (waiting) { checkLater.cancel(); await check(); } // Ctrl S while the page is still checking waits for the check
     if (save.disabled) return;
     const b = build();
     if (!b.set) return;
@@ -123,18 +135,22 @@ export function editor(kind, id, isNew, ui) {
       return;
     }
     ui.setDirty(false);
-    await ui.refresh();
+    const news = await ui.refresh();
     // Undo puts the old values back, or removes what was created.
     // Undo expects to find what was just written, so that it does not undo over a change that someone made since.
-    const back = isNew ? [{ op: 'delete', kind, id: b.id }]
+    // The records that were made on the way go too, after the change that no longer names them.
+    const gone = b.made.map((m) => ({ op: 'delete', kind: m.kind, id: m.id }));
+    const back = (isNew ? [{ op: 'delete', kind, id: b.id }]
       : [{ op: 'put', kind, id, attributes: Object.fromEntries(Object.keys(b.attrs).map((k) => [k, baseline[k] === undefined ? null : inSchemaOrder(kind, info.attributes.find((a) => a.name === k) || { name: k }, baseline[k])])),
-        was: Object.fromEntries(Object.keys(b.attrs).map((k) => [k, b.attrs[k]])) }];
-    toast((isNew ? 'Created ' : 'Saved ') + (nameOf(kind, b.id) || b.id) + '.', 'ok', { label: 'Undo', run: async () => {
+        was: Object.fromEntries(Object.keys(b.attrs).map((k) => [k, b.attrs[k]])) }]).concat(gone);
+    const also = b.made.length ? ' with ' + plural(b.made.length, 'new ' + kindName(b.made[0].kind)) : '';
+    toast((isNew ? 'Created ' : 'Saved ') + (nameOf(kind, b.id) || b.id) + also + '.', 'ok', { label: 'Undo', run: async () => {
       const undone = await api('/api/apply', { method: 'POST', body: changeSet(back) });
       await ui.refresh();
       if (undone.ok) toast('Undone.'); else toast(((undone.result || {}).conflicts || []).length ? 'Someone changed it since. It was not undone.' : 'That could not be undone.', 'err');
       if (isNew && undone.ok) ui.go('kind', kind);
     } });
+    opened(news);
     if (isNew) ui.go('kind', kind, b.id); else ui.render();
   }
   save.addEventListener('click', doSave);
@@ -153,7 +169,7 @@ export function editor(kind, id, isNew, ui) {
     h('div', { class: 'grow' },
       h('div', { class: 'kindline' }, icon(KIND_ICON[kind] || 'circle', 16), h('span', { text: upper(info.name) })),
       h('h1', { text: title }),
-      !isNew ? h('div', { class: 'idline' }, h('code', { text: id }), copy, h('span', { class: 'faint small mono', text: existing.file + ':' + existing.line })) : h('p', { class: 'muted', text: info.doc })),
+      !isNew ? h('div', { class: 'idline' }, h('code', { text: id }), copy, h('span', { class: 'faint small mono', text: existing.file + ':' + existing.line }), linkButton(kind, existing)) : h('p', { class: 'muted', text: info.doc })),
     risk ? h('div', { class: 'row' }, chip(risk.base, 'Risk before the controls'), h('span', { class: 'faint', text: '→' }), chip(risk.residual, 'Risk with the controls')) : null,
     existing ? h('button', { class: 'btn danger', type: 'button', onclick: () => deleteRecord(kind, id, ui) }, icon('trash', 15), 'Delete') : null);
 
@@ -171,9 +187,10 @@ export function editor(kind, id, isNew, ui) {
   const main = h('div', { class: 'rmain' },
     h('div', { class: 'card' }, top, form.node),
     facts.length ? h('div', { class: 'card facts' }, h('div', { class: 'label', text: 'Written by assess' }), facts,
-      h('p', { class: 'muted small', text: 'assess generate risks writes these. Run it again after you change the attack steps.' })) : null,
-    h('div', { class: 'sticky' }, status, h('div', { class: 'row' }, save, discard, h('span', { class: 'faint small', text: 'Ctrl S' }))));
+      h('p', { class: 'muted small', text: 'assess works these out when it writes the risks. Write the risks again after you change the attack steps.' })) : null,
+    h('div', { class: 'sticky' }, status, h('div', { class: 'row' }, save, discard, h('span', { class: 'faint small', text: mod + ' S' }))));
 
+  if (isNew) setTimeout(() => { if (idCtl && idCtl.focus) idCtl.focus(); }, 0); // the page is on the screen by then
   return h('div', { class: 'page wide' },
     crumbs({ text: kindTitle(kind), href: hrefOf('kind', kind) }, { text: isNew ? 'New' : title }),
     head,
@@ -188,13 +205,24 @@ function group(list) {
     h('div', { class: 'chips' }, items.map((r) => h('a', { class: 'cp link', href: hrefOf('kind', r.kind, r.id), title: r.id + ' (' + kindName(r.kind) + ')', text: nameOf(r.kind, r.id) })))));
 }
 
+// notCalculated says why a threat scenario has no risk yet, when the reason is something this page can name.
+function notCalculated(kind, id) {
+  const a = (rec(kind, id) || {}).attributes || {};
+  const missing = [];
+  if (kind === 'threat') {
+    if (!a.steps) missing.push('an attack path');
+    if (!a.damages) missing.push('a damage scenario');
+  }
+  return 'Not calculated yet.' + (missing.length ? ' It needs ' + missing.join(' and ') + '.' : '');
+}
+
 function context(kind, id) {
   const aside = h('aside', { class: 'ctx', 'aria-label': 'Connections' });
   const t = S.threats.get(id);
   if ((kind === 'threat' || kind === 'risk') && t) {
     const lv = (o) => (o && o.level ? o.level : '–');
     aside.append(h('div', { class: 'card' }, h('div', { class: 'label', text: 'Calculation' }),
-      t.risk ? h('div', { class: 'row', style: 'margin: 6px 0' }, chip(t.risk.base, 'Risk before the controls'), h('span', { class: 'muted small', text: 'before' }), chip(t.risk.residual, 'Risk with the controls'), h('span', { class: 'muted small', text: 'with controls' })) : h('p', { class: 'muted small', text: 'Not calculated yet.' }),
+      t.risk ? h('div', { class: 'row', style: 'margin: 6px 0' }, chip(t.risk.base, 'Risk before the controls'), h('span', { class: 'muted small', text: 'before' }), chip(t.risk.residual, 'Risk with the controls'), h('span', { class: 'muted small', text: 'with controls' })) : h('p', { class: 'muted small', text: notCalculated(kind, id) }),
       h('div', { class: 'muted small', text: 'Feasibility ' + lv(t.base) + ' → ' + lv(t.residual) }),
       h('a', { class: 'more', href: hrefOf('calc', id) }, 'Show the worksheet', icon('chevronRight', 14))));
   }
@@ -233,9 +261,9 @@ async function deleteRecord(kind, id, ui) {
     const blocked = (env.result || {}).blocked || [];
     if (!blocked.length) { await ask({ title: 'Cannot delete', body: problem(env), noCancel: true }); return; }
     const proceed = await ask({
-      title: nameOf(kind, id) + ' is used by other records', ok: 'Show what a delete with them removes',
+      title: nameOf(kind, id) + ' is used by other records', ok: 'Show what goes with it',
       body: h('div', {}, h('p', { text: 'These records refer to it:' }),
-        h('ul', {}, blocked.map((b) => h('li', {}, h('strong', { text: nameOf(b.kind, b.id) }), ' ', h('span', { class: 'muted', text: b.kind + ', ' + b.message }))))),
+        h('ul', {}, blocked.map((b) => h('li', {}, h('strong', { text: nameOf(b.kind, b.id) }), h('span', { class: 'muted', text: ' (' + kindName(b.kind) + '): ' + b.message }))))),
     });
     if (!proceed) return;
     cascade = true;
@@ -243,7 +271,7 @@ async function deleteRecord(kind, id, ui) {
     if (!env.ok) { await ask({ title: 'Cannot delete', body: problem(env), noCancel: true }); return; }
   }
   const r = env.result || {};
-  const line = (d) => h('li', {}, h('strong', { text: nameOf(d.kind, d.id) }), ' ', h('span', { class: 'muted', text: d.kind + (d.reason ? ', ' + d.reason : '') }));
+  const line = (d) => h('li', {}, h('strong', { text: nameOf(d.kind, d.id) }), h('span', { class: 'muted', text: ' (' + kindName(d.kind) + ')' + (d.reason ? ': ' + d.reason : '') }));
   const body = h('div', {}, h('p', { text: 'This removes:' }), h('ul', {}, (r.deleted || []).map(line)),
     (r.updated || []).length ? h('p', { text: 'And it changes:' }) : null, (r.updated || []).length ? h('ul', {}, r.updated.map(line)) : null,
     effects(r.effects), h('p', { class: 'muted small', text: 'A delete cannot be undone here. The files are in your version control.' }));
@@ -251,7 +279,18 @@ async function deleteRecord(kind, id, ui) {
   const done = await api('/api/apply', { method: 'POST', body: set(cascade) });
   if (!done.ok) { await ask({ title: 'The delete was not written', body: problem(done), noCancel: true }); return; }
   ui.setDirty(false);
-  await ui.refresh();
+  const news = await ui.refresh();
   toast('Deleted ' + kindName(kind) + ' ' + id + '.');
+  opened(news);
   ui.go('kind', kind);
+}
+
+// linkButton copies the link of a risk, which opens it here from a ticket, a mail or the report. A risk without a uid gets one from
+// assess generate risks, and the button says so.
+export function linkButton(kind, r) {
+  if (kind !== 'risk' || !r) return null;
+  const uid = (r.attributes || {}).uid;
+  if (!uid) return h('span', { class: 'faint small', title: 'Write the risks again (assess generate risks) to give it a uid and a link', text: 'no uid yet' });
+  const link = riskLink(uid, S.exp.config);
+  return h('button', { type: 'button', class: 'btn small', title: link, onclick: () => copyText(link, 'Link copied.') }, icon('external', 13), ' Copy link ', h('code', { text: uid }));
 }

@@ -40,8 +40,18 @@ export const canon = (v) => (v && typeof v === 'object' && !Array.isArray(v)
   ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])]))
   : Array.isArray(v) ? v.map(canon) : v);
 export const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+// mod is the name of the key for shortcuts on this computer.
+export const mod = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '') ? '⌘' : 'Ctrl';
 export const short = (hash) => String(hash || '').replace('sha256:', '').slice(0, 12);
 export const upper = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+// slug turns a name into an id: lower case letters and digits with hyphens between the words, accents taken off.
+export const slug = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48).replace(/-+$/, '');
+// when writes a date and time from a file in plain form: 23 Oct 2026, 12:04. A text that is not a date is given back as it is.
+export function when(iso) {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return String(iso || '');
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) + ', ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+}
 export const firstSentence = (s) => { const m = /^.*?[.!?](\s|$)/.exec(s || ''); return (m ? m[0] : s || '').trim(); };
 
 // chip shows a risk value, 1 to 5, in its color. A value that is not there is a dash.
@@ -77,14 +87,22 @@ export function remember(key, value) {
 }
 
 // ---- the token and the API -------------------------------------------------------------------------------------------
-// The address that assess serve prints has the token in its fragment. It is kept for this tab only, and taken out of the address bar.
+// The address that assess serve prints has the token in its fragment. It is taken out of the address bar and kept, so that a reload
+// works. It is kept in the storage of the origin too, so that a link that is opened in a new tab works: that tab finds it there. No
+// page that can run a script of a report template can read it, because the page loads the report from the other name of the server
+// (127.0.0.1 or localhost), which is another origin. At [::1] the report has to open in a tab of this origin, so there the token stays
+// with the tab. A new run of assess serve has a new token, and its address replaces the old one.
+const sharedToken = location.hostname !== '[::1]';
 let token = '';
-try { token = sessionStorage.getItem('assess-token') || ''; } catch (e) { /* no storage */ }
+try { token = sessionStorage.getItem('assess-token') || (sharedToken && localStorage.getItem('assess-token')) || ''; } catch (e) { /* no storage */ }
 const given = /[#&]t=([0-9a-f]+)/.exec(location.hash);
 if (given) {
   token = given[1];
   try { sessionStorage.setItem('assess-token', token); } catch (e) { /* no storage */ }
-  history.replaceState(null, '', location.pathname + '#/');
+  try { if (sharedToken) localStorage.setItem('assess-token', token); } catch (e) { /* no storage */ }
+  let after = '';
+  try { after = sessionStorage.getItem('assess-after') || ''; sessionStorage.removeItem('assess-after'); } catch (e) { /* no storage */ }
+  history.replaceState(null, '', location.pathname + (after.startsWith('#/') ? after : '#/'));
 }
 export const tokenValue = () => token;
 
@@ -119,20 +137,30 @@ export async function plainText(path) {
 }
 
 // ---- toasts and dialogs -----------------------------------------------------------------------------------------------
-// toast tells what happened. An action, such as Undo, is a button in it.
+// toast tells what happened. An action, such as Undo, is a button in it. Toasts stack in one place, so a new one does not hide the
+// one before it, and the place is a live region, so a screen reader says them.
+export function toasts() {
+  let box = document.getElementById('toasts');
+  if (!box) {
+    box = h('div', { id: 'toasts', class: 'toasts', role: 'status', 'aria-live': 'polite' });
+    document.body.append(box);
+  }
+  return box;
+}
 export function toast(text, kind, action, ms) {
-  const el = h('div', { class: 'toast alert ' + (kind || 'ok'), role: 'status' }, h('span', { text }),
+  const el = h('div', { class: 'toast alert ' + (kind || 'ok') }, h('span', { text }),
     action ? h('button', { class: 'btn small', type: 'button', onclick: () => { el.remove(); action.run(); } }, action.label) : null);
-  document.body.append(el);
-  setTimeout(() => el.remove(), ms || (action ? 9000 : 4500));
+  toasts().append(el);
+  setTimeout(() => el.remove(), ms || (action ? 9000 : Math.min(4500 + String(text).length * 30, 12000)));
   return el;
 }
 
 // ask puts a question in a modal dialog. body is a node. It resolves to true when the person confirms.
 export function ask(opt) {
   return new Promise((resolve) => {
-    const dlg = h('dialog', {},
-      h('h2', { text: opt.title }),
+    const title = uid();
+    const dlg = h('dialog', { 'aria-labelledby': title },
+      h('h2', { id: title, text: opt.title }),
       opt.body,
       h('div', { class: 'actions' },
         opt.noCancel ? null : h('button', { class: 'btn', type: 'button', onclick: () => dlg.close('no') }, 'Cancel'),
@@ -141,4 +169,9 @@ export function ask(opt) {
     document.body.append(dlg);
     dlg.showModal();
   });
+}
+
+// copyText puts a text on the clipboard and says so.
+export async function copyText(text, done) {
+  try { await navigator.clipboard.writeText(text); toast(done); } catch (e) { toast('The browser did not allow copying.', 'warn'); }
 }

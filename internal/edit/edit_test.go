@@ -20,7 +20,7 @@ import (
 )
 
 // files reads the record files of the test project into memory, as Apply takes them.
-func files(t *testing.T) map[string][]byte {
+func files(t testing.TB) map[string][]byte {
 	t.Helper()
 	dir := testproject.Copy(t)
 	out := map[string][]byte{}
@@ -104,6 +104,17 @@ func TestParseSetSaysWhatIsWrongAndWhere(t *testing.T) {
 		{"a file that is not YAML", `{"changes": [{"op": "put", "kind": "component", "id": "a", "file": "item/x.txt"}]}`, "file must be a yaml file in item/", 1},
 		{"a heading as an attribute", `{"changes": [{"op": "put", "kind": "component", "id": "a", "attributes": {"interface x": {"name": "X"}}}]}`, "is a record heading, not an attribute", 1},
 		{"an attribute twice", "changes:\n  - op: put\n    kind: component\n    id: a\n    attributes:\n      name: A\n      name: B\n", "written twice", 7},
+		{"a null for the text of a file", `{"changes": [{"op": "write", "file": "policy.yaml", "text": null}]}`, "a write needs the file and its text", 1},
+		{"a null for an id", `{"changes": [{"op": "put", "kind": "component", "id": null}]}`, "id must be one word", 1},
+		{"an id that is a number", `{"changes": [{"op": "put", "kind": "component", "id": 123}]}`, "id is text", 1},
+		{"an id with a slash", `{"changes": [{"op": "put", "kind": "component", "id": "a/b"}]}`, `"a/b" is not a valid id`, 1},
+		{"an alias", "apiVersion: assess/v1beta1\nchanges: &a [*a]\n", "no anchors or aliases", 2},
+		{"a line separator", "{\"changes\": [{\"op\": \"put\", \"kind\": \"component\", \"id\": \"a\", \"attributes\": {\"name\": \"A\u2028B\"}}]}", "line separator", 1},
+		{"a file with a backslash", `{"changes": [{"op": "put", "kind": "component", "id": "a", "file": "item/a\\b.yaml"}]}`, "without any of : * ?", 1},
+		{"a file with a colon", `{"changes": [{"op": "put", "kind": "component", "id": "a", "file": "item/C:x.yaml"}]}`, "without any of : * ?", 1},
+		{"a file in a folder that is not read", `{"changes": [{"op": "put", "kind": "component", "id": "a", "file": "item/vendor/x.yaml"}]}`, "does not read vendor", 1},
+		{"a file that is hidden", `{"changes": [{"op": "put", "kind": "component", "id": "a", "file": "item/.x.yaml"}]}`, "does not read .x.yaml", 1},
+		{"a lone surrogate", `{"changes": [{"op": "put", "kind": "component", "id": "a", "attributes": {"name": "\ud83d"}}]}`, "found invalid Unicode character escape code", 1},
 	}
 	_ = good
 	for _, c := range cases {
@@ -125,6 +136,18 @@ func TestParseSetSaysWhatIsWrongAndWhere(t *testing.T) {
 				t.Errorf("want %q in %+v", c.want, probs)
 			}
 		})
+	}
+}
+
+func TestAChangeSetFromAProgramThatEscapesEveryCharacterIsRead(t *testing.T) {
+	// Python writes a character outside the first plane as a pair of escapes. A backslash that is escaped stays text.
+	set := parse(t, `{"changes": [{"op": "put", "kind": "component", "id": "a", "parent": null, "was": null, "attributes": {"name": "Hi \ud83d\ude00", "description": "\\ud83d\\ude00"}}]}`)
+	attrs := set.Changes[0].Attrs
+	if attrs.Content[1].Value != "Hi \U0001F600" || attrs.Content[3].Value != `\ud83d\ude00` {
+		t.Errorf("%q %q", attrs.Content[1].Value, attrs.Content[3].Value)
+	}
+	if set.Changes[0].Parent != "" || set.Changes[0].Was != nil {
+		t.Errorf("a null is a field that is not given: %+v", set.Changes[0])
 	}
 }
 
@@ -330,6 +353,190 @@ func TestCascade(t *testing.T) {
 	// five more are changed: the function that uses it, the damage scenario that compromises it, two steps and a control
 	if out.Brought != 8 {
 		t.Errorf("eight records came with it: %d", out.Brought)
+	}
+}
+
+// applyTo applies a change set to files that a test writes, and returns what Apply returns.
+func applyTo(t *testing.T, in map[string]string, changes string) (*edit.Outcome, []edit.Problem) {
+	t.Helper()
+	files := map[string][]byte{}
+	for name, text := range in {
+		files[name] = []byte(text)
+	}
+	return edit.Apply(files, parse(t, changes), "")
+}
+
+func TestAFileWithMoreThanOneDocumentIsNotEdited(t *testing.T) {
+	in := map[string]string{"item/architecture.yaml": "component a:\n  name: A\n---\ncomponent b:\n  name: B\n"}
+	for name, changes := range map[string]string{
+		"a put in the first document":  `{"changes": [{"op": "put", "kind": "component", "id": "a", "attributes": {"name": "X"}}]}`,
+		"a delete in the second one":   `{"changes": [{"op": "delete", "kind": "component", "id": "b"}]}`,
+		"a record that is new in them": `{"changes": [{"op": "put", "kind": "component", "id": "c", "file": "item/architecture.yaml", "attributes": {"name": "C"}}]}`,
+	} {
+		out, probs := applyTo(t, in, changes)
+		if out != nil || len(probs) == 0 || !strings.Contains(probs[0].Msg, "has more than one YAML document") {
+			t.Errorf("%s: %+v %+v", name, out, probs)
+		}
+	}
+}
+
+func TestALineSeparatorThatAnEditorDoesNotShowStopsAnEdit(t *testing.T) {
+	in := map[string]string{"item/architecture.yaml": "component a:\n  name: \"A\u2028B\"\n  description: text\n"}
+	_, probs := applyTo(t, in, `{"changes": [{"op": "put", "kind": "component", "id": "a", "attributes": {"description": "new"}}]}`)
+	if len(probs) == 0 || !strings.Contains(probs[0].Msg, "line separator") {
+		t.Errorf("%+v", probs)
+	}
+}
+
+func TestTheCommentAfterABlockScalarIsNotPartOfIt(t *testing.T) {
+	in := map[string]string{"item/architecture.yaml": "component a:\n  name: A\n  description: |\n    first line\n    second line\n\n# Section B\n\ncomponent b:\n  name: B\n"}
+	out, probs := applyTo(t, in, `{"changes": [{"op": "put", "kind": "component", "id": "a", "attributes": {"description": "New"}}]}`)
+	if len(probs) != 0 {
+		t.Fatal(probs)
+	}
+	got := string(out.Files["item/architecture.yaml"])
+	if !strings.Contains(got, "description: New\n") || strings.Contains(got, "second line") || !strings.Contains(got, "\n# Section B\n\ncomponent b:") {
+		t.Errorf("%s", got)
+	}
+	out, probs = applyTo(t, in, `{"changes": [{"op": "delete", "kind": "component", "id": "a"}]}`)
+	if len(probs) != 0 || !strings.Contains(string(out.Files["item/architecture.yaml"]), "# Section B") {
+		t.Errorf("a delete keeps the comment of the next section: %+v\n%s", probs, out.Files["item/architecture.yaml"])
+	}
+}
+
+func TestABlockInWhichOneValueChangesKeepsTheStyleAndTheCommentsOfTheRest(t *testing.T) {
+	text := "damage d:\n  name: D\n  impact:\n    # the road user\n    roaduser:\n      safety: {level: Severe, rationale: short}\n      financial:\n        level: Major # as agreed\n        rationale: Because of B and a sentence that is long enough to keep the block from fitting on one line # kept\n      operational: {level: Major, rationale: also short}\n"
+	out, probs := applyTo(t, map[string]string{"tara/damage-scenarios.yaml": text},
+		"changes:\n  - op: put\n    kind: damage\n    id: d\n    attributes:\n      impact:\n        roaduser:\n          safety:\n            level: Severe\n            rationale: short\n          financial:\n            level: Moderate\n            rationale: Because of B and a sentence that is long enough to keep the block from fitting on one line\n          operational:\n            level: Major\n            rationale: also short\n")
+	if len(probs) != 0 {
+		t.Fatal(probs)
+	}
+	got := string(out.Files["tara/damage-scenarios.yaml"])
+	want := strings.Replace(text, "level: Major # as agreed", "level: Moderate", 1)
+	if got != want {
+		t.Errorf("only the value that changed is different, and the comment on that line goes with it:\n%s", got)
+	}
+}
+
+// A list that a person wrote one item to a line is still written so when an item is taken out or put in, even when it would fit on one
+// line. This is what keeps the file as it was when a change is undone.
+func TestAListWrittenOneItemToALineStaysSoWhenAnItemIsTakenOutOrPutIn(t *testing.T) {
+	text := "threat t:\n  name: T\n  damages:\n    - a # first\n    - b\n    - c\n  steps:\n    or:\n      - one\n      - two\n"
+	change := func(attrs string) string {
+		return "changes:\n  - op: put\n    kind: threat\n    id: t\n    attributes:\n" + attrs
+	}
+	cases := []struct{ name, attrs, want string }{
+		{"an item of a list in a block goes",
+			"      steps: {or: [one]}\n", strings.Replace(text, "      - two\n", "", 1)},
+		{"an item goes from a list, and the comment of the one that stays is kept",
+			"      damages: [a, c]\n", strings.Replace(text, "    - b\n", "", 1)},
+		{"an item is put in at the end",
+			"      damages: [a, b, c, d]\n", strings.Replace(text, "    - c\n", "    - c\n    - d\n", 1)},
+		{"the same item twice is written twice, and not as one node with an anchor",
+			"      damages: [a, a, b, c]\n", strings.Replace(text, "    - a # first\n", "    - a # first\n    - a\n", 1)},
+		{"an item is put in the middle, and the others keep their places",
+			"      damages: [a, x, b, c]\n", strings.Replace(text, "    - b\n", "    - x\n    - b\n", 1)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out, probs := applyTo(t, map[string]string{"tara/threat-scenarios.yaml": text}, change(c.attrs))
+			if len(probs) != 0 {
+				t.Fatal(probs)
+			}
+			if got := string(out.Files["tara/threat-scenarios.yaml"]); got != c.want {
+				t.Errorf("got\n%s\nwant\n%s", got, c.want)
+			}
+		})
+	}
+	flow := "threat t:\n  name: T\n  damages: [a, b, c]\n"
+	out, probs := applyTo(t, map[string]string{"tara/threat-scenarios.yaml": flow},
+		change("      damages: [a, c]\n"))
+	if len(probs) != 0 {
+		t.Fatal(probs)
+	}
+	if got := string(out.Files["tara/threat-scenarios.yaml"]); got != strings.Replace(flow, "[a, b, c]", "[a, c]", 1) {
+		t.Errorf("a list in flow style stays in flow style:\n%s", got)
+	}
+}
+
+func TestAFileNameThatWindowsCannotMakeIsRefused(t *testing.T) {
+	for _, name := range []string{"item/NUL.yaml", "item/con.yaml", "item/sub/COM3.yaml", "item/a*b.yaml", "item/a?.yaml", "item/a|b.yaml"} {
+		_, probs := edit.ParseSet([]byte(`{"changes": [{"op": "put", "kind": "component", "id": "a", "file": "` + name + `"}]}`))
+		if len(probs) == 0 {
+			t.Errorf("%s is accepted", name)
+		}
+	}
+	if _, probs := edit.ParseSet([]byte(`{"changes": [{"op": "put", "kind": "component", "id": "a", "file": "item/console.yaml"}]}`)); len(probs) != 0 {
+		t.Errorf("console is not a device name: %v", probs)
+	}
+}
+
+func TestAnEmptyDocumentAtTheEndOfAFileIsNotASecondOne(t *testing.T) {
+	in := map[string]string{"item/architecture.yaml": "component a:\n  name: A\n---\n"}
+	if _, probs := applyTo(t, in, `{"changes": [{"op": "put", "kind": "component", "id": "a", "attributes": {"name": "X"}}]}`); len(probs) != 0 {
+		t.Errorf("%v", probs)
+	}
+	in = map[string]string{"item/architecture.yaml": "component a:\n  name: \"A\u2028B\"\n  description: x\n"}
+	_, probs := applyTo(t, in, `{"changes": [{"op": "put", "kind": "component", "id": "a", "attributes": {"description": "y"}}]}`)
+	if len(probs) == 0 || !strings.Contains(probs[0].Msg, "on line 2") {
+		t.Errorf("the line is named: %v", probs)
+	}
+}
+
+func TestABlockScalarWhoseFirstLineIsIndentedMoreIsReplacedWhole(t *testing.T) {
+	// text that starts with spaces is written as |2-, and its other lines are less deep than the first
+	in := map[string]string{"item/assumptions.yaml": "assumption a:\n  name: A\n  description: |2-\n      indented first line\n    second line\n    third line\n\n# Section\nassumption b:\n  name: B\n"}
+	out, probs := applyTo(t, in, `{"changes": [{"op": "put", "kind": "assumption", "id": "a", "attributes": {"description": "replaced"}}]}`)
+	if len(probs) != 0 {
+		t.Fatal(probs)
+	}
+	got := string(out.Files["item/assumptions.yaml"])
+	if got != "assumption a:\n  name: A\n  description: replaced\n\n# Section\nassumption b:\n  name: B\n" {
+		t.Errorf("nothing of the old text is left behind:\n%s", got)
+	}
+}
+
+func TestAnAttributeIsAddedWhileTheFirstRecordInsideIsDeleted(t *testing.T) {
+	in := map[string]string{"item/architecture.yaml": "component tcu:\n  name: TCU\n  interface debug-port:\n    name: Debug port\n"}
+	out, probs := applyTo(t, in, `{"changes": [
+		{"op": "delete", "kind": "interface", "id": "debug-port"},
+		{"op": "put", "kind": "component", "id": "tcu", "attributes": {"description": "New"}}]}`)
+	if len(probs) != 0 {
+		t.Fatal(probs)
+	}
+	if got := string(out.Files["item/architecture.yaml"]); got != "component tcu:\n  name: TCU\n  description: New\n" {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestANewRecordIsNotWrittenToAFileThatDiffersOnlyInCase(t *testing.T) {
+	in := map[string]string{"tara/controls.yaml": "control a:\n  name: A\n"}
+	_, probs := applyTo(t, in, `{"changes": [{"op": "put", "kind": "control", "id": "b", "file": "tara/Controls.yaml", "attributes": {"name": "B"}}]}`)
+	if len(probs) == 0 || !strings.Contains(probs[0].Msg, "is the same file as tara/controls.yaml") {
+		t.Errorf("%+v", probs)
+	}
+}
+
+func TestTheDiffOfABlockShowsOnlyTheLinesThatDiffer(t *testing.T) {
+	in := map[string]string{"tara/damage-scenarios.yaml": "damage d:\n  name: D\n  impact:\n    roaduser:\n      safety:\n        level: Severe\n        rationale: Because of A and a sentence that is long enough to keep the block from fitting on one line\n      financial:\n        level: Major\n        rationale: Because of B and a sentence that is long enough to keep the block from fitting on one line\n"}
+	out, probs := applyTo(t, in, "changes:\n  - op: put\n    kind: damage\n    id: d\n    attributes:\n      impact:\n        roaduser:\n          safety:\n            level: Severe\n            rationale: Because of A and a sentence that is long enough to keep the block from fitting on one line\n          financial:\n            level: Moderate\n            rationale: Because of B and a sentence that is long enough to keep the block from fitting on one line\n")
+	if len(probs) != 0 {
+		t.Fatal(probs)
+	}
+	removed, added := 0, 0
+	for _, l := range strings.Split(out.Diff, "\n") {
+		switch {
+		case strings.HasPrefix(l, "-") && !strings.HasPrefix(l, "---"):
+			removed++
+		case strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++"):
+			added++
+		}
+	}
+	if removed != 1 || added != 1 || !strings.Contains(out.Diff, "-        level: Major") || !strings.Contains(out.Diff, "+        level: Moderate") || !strings.Contains(out.Diff, "         rationale: Because of A and a sentence that is long enough to keep the block from fitting on one line") {
+		t.Errorf("one line changes and the others stay as context:\n%s", out.Diff)
+	}
+	if !strings.Contains(string(out.Files["tara/damage-scenarios.yaml"]), "        level: Moderate\n        rationale: Because of B and a sentence that is long enough to keep the block from fitting on one line\n") {
+		t.Errorf("the file itself is written as before:\n%s", out.Files["tara/damage-scenarios.yaml"])
 	}
 }
 

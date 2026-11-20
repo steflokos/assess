@@ -32,25 +32,24 @@ func runDiagram(args []string, stdout, stderr io.Writer) int {
 	function := fl.String("function", "", "draw the flow of this function as a chart, one row for each step, instead of the architecture")
 	plain := fl.Bool("map", false, "draw the architecture without the channels: the components with their interfaces and data, with the highest risk on each asset")
 	focus := fl.Bool("focus", false, "with -threat: draw only the part of a large tree that the easiest paths go through, with what they could take instead folded")
-	if err := fl.Parse(args); err != nil {
+	if err := parseArgs(fl, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
 		}
 		return exitUsage
 	}
+	o := textOutput("diagram", stdout, stderr)
 	if n := countTrue(*threat != "", *function != "", *plain); n > 1 {
-		fmt.Fprintln(stderr, "assess diagram: choose one of -map, -threat and -function")
-		return exitUsage
+		return o.fail("choose one of -map, -threat and -function")
 	}
 	if *focus && *threat == "" {
-		fmt.Fprintln(stderr, "assess diagram: -focus goes with -threat")
-		return exitUsage
+		return o.fail("-focus goes with -threat")
 	}
-	dir, ok := oneDir(fl, "diagram", stderr)
+	dir, ok := oneDir(fl, o)
 	if !ok {
 		return exitUsage
 	}
-	res, ok := loadChecked(textOutput("diagram", stdout, stderr), dir)
+	res, ok := loadChecked(o, dir)
 	if !ok {
 		return exitFindings
 	}
@@ -60,7 +59,7 @@ func runDiagram(args []string, stdout, stderr io.Writer) int {
 	case *threat != "":
 		var err error
 		if svg, err = attackSVG(res.Workspace, *threat, *focus); err != nil {
-			fmt.Fprintln(stderr, "assess diagram:", err)
+			fmt.Fprintf(stderr, "assess diagram: %v%s\n", err, nearID(res.Index, "threat", *threat))
 			return exitUsage
 		}
 		def = "out/attack-" + *threat + ".svg"

@@ -4,16 +4,22 @@
 // value that it holds, undefined when it is empty, or INVALID when what is typed cannot be used. A widget that the person has not
 // touched returns what the record had, so that opening a record never looks like a change.
 
-import { h, put, clear, uid, lines, same, firstSentence, upper } from './lib.js';
+import { h, put, clear, uid, lines, same, firstSentence, upper, ask } from './lib.js';
 import { icon } from './icons.js';
-import { S, candidates, kindOfId, nameOf, kindName, resolveAttr } from './data.js';
+import { S, drafts, candidates, kindOfId, nameOf, kindName, resolveAttr, freeId } from './data.js';
 
 export const INVALID = { invalid: true };
 
 // Names that are one word in the files and that a person reads as two or more.
+// The fields that the calculation cannot do without. They are open on the form when they are empty, so that nothing is missing quietly.
+const NEEDED = { threat: ['damages', 'steps'], step: ['potential'] };
+
+// What a group of an attack path says about its parts, by the attribute that holds it.
+const ROOT_TEXT = { steps: 'of these lead to the threat', preparedby: 'of these have to come first', threatenedby: 'of these can defeat the control' };
+
 const LABELS = {
   preparedby: 'Prepared by', threatenedby: 'Threatened by', mitigatedby: 'Mitigated by', entrypoint: 'Entry point',
-  roaduser: 'Road user', oem: 'OEM', knowledge: 'Knowledge of the item', window: 'Window of opportunity', time: 'Elapsed time',
+  roaduser: 'Road user', oem: 'OEM', uid: 'UID', knowledge: 'Knowledge of the item', window: 'Window of opportunity', time: 'Elapsed time',
   expertise: 'Specialist expertise', compromises: 'Properties lost', damages: 'Damage scenarios', steps: 'Attack path',
   assumes: 'Assumptions', potential: 'Attack potential', reduction: 'Effect on the attack potential', target: 'Where it acts',
   between: 'Between', over: 'Carried over', on: 'Applies to', check: 'Check', reference: 'References', actors: 'Threat actors',
@@ -73,15 +79,17 @@ function listBox(value, onChange) {
 
 // ---- chips: ids with type-ahead -------------------------------------------------------------------------------------------
 // chipPicker holds one id or a list of ids. A chip shows the name of the record, and its id as a tooltip. A click on it opens the
-// record. Typing finds records by name or id.
-export function chipPicker({ kinds, multiple, value, onChange, placeholder, label, exclude }) {
+// record. Typing finds records by name or id. A picker with make ends its list with a row that makes the record that is missing: make
+// is { name, run }, and run(typed) gives the id of the record that it made, or nothing when the person gave up.
+export function chipPicker({ kinds, multiple, value, onChange, placeholder, label, exclude, make }) {
   let items = [].concat(value === undefined || value === null ? [] : value).filter((s) => typeof s === 'string');
   const pool = candidates(kinds).filter((c) => !exclude || !exclude.has(c.id));
+  const popId = uid();
   const wrap = h('div', { class: 'picker' });
   const chips = h('div', { class: 'chips' });
-  const input = h('input', { type: 'text', class: 'pick-in', placeholder: placeholder || 'Add…', 'aria-label': label || 'Add', autocomplete: 'off', spellcheck: 'false' });
-  const pop = h('ul', { class: 'pop', role: 'listbox', hidden: true });
-  let hit = [], at = 0;
+  const input = h('input', { type: 'text', class: 'pick-in', placeholder: placeholder || 'Add…', 'aria-label': label || 'Add', autocomplete: 'off', spellcheck: 'false', role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': popId });
+  const pop = h('ul', { class: 'pop', role: 'listbox', id: popId, 'aria-label': (label || 'Suggestions'), hidden: true });
+  let hit = [], at = 0, moved = false;
 
   const add = (id) => {
     id = id.trim();
@@ -93,26 +101,51 @@ export function chipPicker({ kinds, multiple, value, onChange, placeholder, labe
     onChange();
   };
   const remove = (id) => { items = items.filter((x) => x !== id); paint(); onChange(); };
-  const close = () => { pop.hidden = true; };
+  const close = () => { pop.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); };
+  // create asks make to make the record that is missing, from what was typed, and then takes it.
+  const create = async () => {
+    const typed = input.value.trim();
+    close();
+    const id = await make.run(typed);
+    if (id) add(id); else input.focus();
+  };
+  const take = (c) => (c.make ? create() : add(c.id));
   const show = () => {
     const q = input.value.trim().toLowerCase();
-    hit = pool.filter((c) => !items.includes(c.id) && (!q || c.name.toLowerCase().includes(q) || c.id.toLowerCase().includes(q) || kindName(c.kind).includes(q))).slice(0, 8);
+    // the pool is read again each time: a record that was made since is in it
+    const all = candidates(kinds).filter((c) => !exclude || !exclude.has(c.id));
+    hit = all.filter((c) => !items.includes(c.id) && (!q || c.name.toLowerCase().includes(q) || c.id.toLowerCase().includes(q) || kindName(c.kind).includes(q))).slice(0, 8);
+    const found = hit.length;
+    if (make) hit.push({ make: true });
     at = 0;
+    moved = false;
     clear(pop);
-    hit.forEach((c, i) => pop.append(h('li', { role: 'option', class: i === at ? 'on' : '', onmousedown: (e) => { e.preventDefault(); add(c.id); } },
-      h('span', { class: 'pn', text: c.name }), h('span', { class: 'pid', text: c.id }), kinds && kinds.length > 1 ? h('span', { class: 'pk', text: kindName(c.kind) }) : null)));
-    if (!hit.length) pop.append(h('li', { class: 'none', text: pool.length ? 'No match' + (q ? ' for ' + q : '') : 'Type an id' }));
+    hit.forEach((c, i) => pop.append(h('li', { role: 'option', id: popId + '-' + i, 'aria-selected': String(i === at), class: (i === at ? 'on' : '') + (c.make ? ' make' : ''), onmousedown: (e) => { e.preventDefault(); take(c); } },
+      c.make ? [icon('plus', 14), h('span', { class: 'pn', text: q ? 'Make ' + make.name + ' “' + input.value.trim() + '”' : 'Make a new ' + make.name })]
+        : [h('span', { class: 'pn', text: c.name }), h('span', { class: 'pid', text: c.id }), kinds && kinds.length > 1 ? h('span', { class: 'pk', text: kindName(c.kind) }) : null])));
+    if (!found && !make) pop.append(h('li', { class: 'none', text: all.length ? 'No match' + (q ? ' for ' + q : '') : 'Type an id' }));
     pop.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    if (hit.length) input.setAttribute('aria-activedescendant', popId + '-' + at);
   };
-  const mark = () => [...pop.children].forEach((li, i) => li.classList.toggle('on', i === at));
+  const mark = () => {
+    [...pop.children].forEach((li, i) => { li.classList.toggle('on', i === at); li.setAttribute('aria-selected', String(i === at)); });
+    if (hit.length) input.setAttribute('aria-activedescendant', popId + '-' + at);
+  };
 
   input.addEventListener('input', show);
   input.addEventListener('focus', show);
   input.addEventListener('blur', () => setTimeout(close, 120));
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); if (pop.hidden) show(); at = Math.min(at + 1, Math.max(hit.length - 1, 0)); mark(); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); at = Math.max(at - 1, 0); mark(); }
-    else if (e.key === 'Enter') { e.preventDefault(); if (hit[at]) add(hit[at].id); else if (!pool.length || kindOfId(input.value.trim(), kinds)) add(input.value); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (pop.hidden) show(); moved = true; at = Math.min(at + 1, Math.max(hit.length - 1, 0)); mark(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); moved = true; at = Math.max(at - 1, 0); mark(); }
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      const typed = input.value.trim();
+      // the first suggestion is taken when something was typed or an arrow key chose one. An empty box adds nothing.
+      if (hit[at] && (typed || moved)) take(hit[at]);
+      else if (typed && (!pool.length || kindOfId(typed, kinds))) add(typed);
+    }
     else if (e.key === 'Escape') { close(); }
     else if (e.key === 'Backspace' && !input.value && items.length) { remove(items[items.length - 1]); }
   });
@@ -148,7 +181,7 @@ function ratingRow(attr, value, onChange) {
     const sel = h('select', { 'aria-label': labelOf(sub.name), onchange: () => { touched = true; paint(); onChange(); } },
       h('option', { value: '', text: 'Choose…' }), (sub.values || []).map((v) => h('option', { value: v, text: v + (v in points ? ' · ' + points[v] + ' pts' : '') })));
     sel.value = cur[sub.name] === undefined ? '' : cur[sub.name];
-    const paint = () => { sel.classList.toggle('empty', sel.value === ''); };
+    const paint = () => { sel.classList.toggle('unset', sel.value === ''); };
     paint();
     sel.title = sub.doc || '';
     return { sub, sel, node: h('div', { class: 'rate' }, h('div', { class: 'rl', text: labelOf(sub.name) }), sel) };
@@ -171,6 +204,15 @@ function impactGrid(kind, attr, value, onChange) {
   let touched = false;
   const state = {};
   const stakeholders = attr.attributes.map((a) => resolveAttr(kind, a));
+  // the stakeholders of the project's own, which the policy names in impact.parties, are rated like the road user
+  const parties = (((S.exp || {}).policy || {}).impact || {}).parties || {};
+  const like = stakeholders.find((s) => s.name === 'roaduser');
+  if (attr.extra && like) {
+    for (const word of Object.keys(parties).sort()) {
+      if (!stakeholders.some((s) => s.name === word)) stakeholders.push(Object.assign({}, like, { name: word, label: parties[word], required: false }));
+    }
+  }
+  const nameOfStk = (s) => s.label || labelOf(s.name);
   for (const s of stakeholders) state[s.name] = JSON.parse(JSON.stringify((value || {})[s.name] || {}));
   const shown = new Set(stakeholders.filter((s) => s.required || hasValue(state[s.name])).map((s) => s.name));
   const root = h('div', { class: 'impact' });
@@ -179,7 +221,7 @@ function impactGrid(kind, attr, value, onChange) {
     const def = resolveAttr(kind, cat);
     const levelAttr = (def.attributes || []).find((a) => a.type === 'enum') || { values: [] };
     const cur = state[stk.name][cat.name] || {};
-    const sel = h('select', { 'aria-label': labelOf(stk.name) + ', ' + labelOf(cat.name) });
+    const sel = h('select', { 'aria-label': (stk.label || labelOf(stk.name)) + ', ' + labelOf(cat.name) });
     put(sel, h('option', { value: '', text: 'Not rated' }), (levelAttr.values || []).map((v) => h('option', { value: v, text: v })));
     sel.value = cur.level || '';
     const why = h('textarea', { rows: 2, placeholder: 'Why this level', 'aria-label': 'Why this level', oninput: () => { touched = true; save(); onChange(); } });
@@ -203,13 +245,13 @@ function impactGrid(kind, attr, value, onChange) {
       if (!shown.has(s.name)) continue;
       const cats = (s.attributes || []);
       root.append(h('div', { class: 'stk' },
-        h('div', { class: 'stk-h' }, h('strong', { text: labelOf(s.name) }), s.required ? null : h('button', { type: 'button', class: 'linkish', onclick: () => {
+        h('div', { class: 'stk-h' }, h('strong', { text: nameOfStk(s) }), s.required ? null : h('button', { type: 'button', class: 'linkish', onclick: () => {
           shown.delete(s.name); state[s.name] = {}; touched = true; draw(); onChange();
         } }, 'Remove')),
         h('div', { class: 'cells' }, cats.map((c) => cellOf(s, c)))));
     }
     const hidden = stakeholders.filter((s) => !shown.has(s.name));
-    if (hidden.length) root.append(h('div', { class: 'row' }, hidden.map((s) => h('button', { type: 'button', class: 'btn small', onclick: () => { shown.add(s.name); touched = true; draw(); } }, icon('plus', 14), ' ' + labelOf(s.name)))));
+    if (hidden.length) root.append(h('div', { class: 'row' }, hidden.map((s) => h('button', { type: 'button', class: 'btn small', onclick: () => { shown.add(s.name); touched = true; draw(); } }, icon('plus', 14), ' ' + nameOfStk(s)))));
   };
   draw();
   return {
@@ -252,6 +294,55 @@ function compromises(attr, value, onChange) {
   };
 }
 
+// ---- records made on the way -----------------------------------------------------------------------------------------------------
+// The picker of an attack path can make the attack step that is missing. The step is not written then. It is a draft, and it becomes part
+// of the change set of the form, so that the dry run checks both, one Save writes both and one Undo takes both back. Only what the
+// calculation needs is asked: the name, and the effort and the scalability, which can wait.
+async function newStep(typed) {
+  const defs = (S.kinds.step || {}).attributes || [];
+  const attr = (name) => defs.find((a) => a.name === name);
+  const potential = attr('potential'), scalability = attr('scalability');
+  if (!attr('name')) return undefined;
+  const name = h('input', { type: 'text', id: uid(), placeholder: 'What the attacker does', autocomplete: 'off', spellcheck: 'false', autofocus: true }); // the dialog opens on it, and not on the help button before it
+  name.value = typed || '';
+  const rating = potential ? ratingRow(potential, undefined, () => {}) : null;
+  const reach = scalability ? choice({ values: scalability.values || [], label: 'Scalability', value: undefined, required: false, onChange: () => {} }) : null;
+  const err = h('div', { class: 'alert err', role: 'alert', hidden: true });
+  const body = h('div', { class: 'newrec' },
+    shell('Name', true, attr('name').doc, name, name.id),
+    rating ? shell('Attack potential', false, potential.doc, rating.node) : null,
+    reach ? shell('Scalability', false, scalability.doc, reach.node) : null,
+    h('p', { class: 'muted small', text: 'The step is written when you save the record. Rate it later if you do not know yet.' }), err);
+  for (;;) {
+    if (!(await ask({ title: 'New attack step', body, ok: 'Make the step' }))) return undefined;
+    const rated = rating ? rating.get() : undefined;
+    const problem = !name.value.trim() ? 'Give the step a name.'
+      : rated && Object.keys(rated).length < potential.attributes.length ? 'Rate all five factors of the effort, or none of them.' : '';
+    err.hidden = !problem;
+    err.textContent = problem;
+    if (problem) continue;
+    const id = freeId('step', name.value) || freeId('step', 'step');
+    const attributes = { name: name.value.trim() };
+    if (rated) attributes.potential = rated;
+    const how = reach && reach.get();
+    if (how) attributes.scalability = how;
+    drafts.set('step:' + id, { kind: 'step', id, attributes });
+    return id;
+  }
+}
+
+// makerFor gives the picker the row that makes a record, for the kinds that can be made on the way.
+const makerFor = (refs) => ((refs || []).includes('step') ? { name: 'attack step', run: newStep } : undefined);
+
+// A value mentions an id when it is that id, or holds it in a list or a block.
+const mentions = (v, id) => (typeof v === 'string' ? v === id : Array.isArray(v) ? v.some((x) => mentions(x, id))
+  : v && typeof v === 'object' ? Object.values(v).some((x) => mentions(x, id)) : false);
+
+// madeFor is the changes that make the drafts that the changed attributes of the form still name. A step that was made and then
+// taken out of the path again is not written.
+export const madeFor = (attrs) => [...drafts.values()].filter((d) => mentions(attrs, d.id))
+  .map((d) => ({ op: 'put', kind: d.kind, id: d.id, attributes: d.attributes, new: true }));
+
 // ---- the attack path: and, or and the steps and threat scenarios under them ------------------------------------------------------
 // tree is a value like "a", {or: ["a", "b"]} or {and: ["a", {or: ["b", "c"]}]}. The editor shows each group as a box that is "All of" or
 // "Any one of" what is in it. A group of one is written as the one, which means the same.
@@ -261,7 +352,7 @@ function treeEditor(attr, value, onChange) {
     if (typeof v === 'string') return { leaf: v };
     if (v && typeof v === 'object') {
       const op = Object.keys(v)[0];
-      if (op === 'and' || op === 'or') return { op, kids: (v[op] || []).map(parse) };
+      if (op === 'and' || op === 'or') return { op, kids: (v[op] || []).map(parse).filter(Boolean) };
     }
     return null;
   };
@@ -271,7 +362,7 @@ function treeEditor(attr, value, onChange) {
 
   const changed = () => { touched = true; draw(); onChange(); };
   function addLeaf(group) {
-    const picker = chipPicker({ kinds: attr.refs, multiple: false, value: undefined, placeholder: 'Add a step or a threat scenario…', label: 'Add to this group',
+    const picker = chipPicker({ kinds: attr.refs, multiple: false, value: undefined, placeholder: 'Add a step or a threat scenario…', label: 'Add to this group', make: makerFor(attr.refs),
       onChange: () => { const id = picker.get(); if (id) { group.kids.push({ leaf: id }); changed(); } } });
     return picker.node;
   }
@@ -287,7 +378,7 @@ function treeEditor(attr, value, onChange) {
     }
     const seg = choice({ values: ['and', 'or'], text: (v) => (v === 'and' ? 'All of' : 'Any one of'), label: 'How the parts combine', value: g.op, required: true, onChange: () => { g.op = seg.get(); touched = true; onChange(); } });
     return h('div', { class: 'grp' },
-      h('div', { class: 'gh' }, seg.node, h('span', { class: 'muted', text: isRoot ? 'of these lead to the threat' : 'of these' }),
+      h('div', { class: 'gh' }, seg.node, h('span', { class: 'muted', text: isRoot ? ROOT_TEXT[attr.name] || 'of these' : 'of these' }),
         isRoot ? null : h('button', { type: 'button', class: 'iconbtn', 'aria-label': 'Remove this group', onclick: () => { parent.kids.splice(parent.kids.indexOf(g), 1); changed(); } }, icon('trash', 14))),
       body,
       h('div', { class: 'tree-add' }, addLeaf(g), h('button', { type: 'button', class: 'btn small', onclick: () => { g.kids.push({ op: 'or', kids: [] }); changed(); } }, icon('plus', 14), ' Add a group')));
@@ -355,14 +446,23 @@ function widget(kind, attr, value, onChange) {
     case 'bool': return choice({ values: [true, false], text: (v) => (v ? 'Yes' : 'No'), label, value, required: false, onChange });
     case 'enum': return choice({ values: attr.values || [], label, value, required: !!attr.required, onChange });
     case 'enums': {
-      const have = new Set([].concat(value === undefined ? [] : value));
-      const boxes = (attr.values || []).map((v) => h('input', { type: 'checkbox', value: v, checked: have.has(v), onchange: () => onChange() }));
+      // The order in the file is kept: what stays is where it was, and what is new comes after it. A box that was not touched gives
+      // back the value as it was, so that opening a record never changes it.
+      let touched = false;
+      const was = [].concat(value === undefined ? [] : value);
+      const have = new Set(was);
+      const boxes = (attr.values || []).map((v) => h('input', { type: 'checkbox', value: v, checked: have.has(v), onchange: () => { touched = true; onChange(); } }));
       return { node: h('div', { class: 'checks' }, (attr.values || []).map((v, i) => h('label', {}, boxes[i], v))),
-        get: () => { const on = boxes.filter((b) => b.checked).map((b) => b.value); return on.length ? on : undefined; } };
+        get: () => {
+          if (!touched) return value;
+          const on = boxes.filter((b) => b.checked).map((b) => b.value);
+          const ordered = [...was.filter((v) => on.includes(v)), ...on.filter((v) => !was.includes(v))];
+          return ordered.length ? ordered : undefined;
+        } };
     }
-    case 'id': return chipPicker({ kinds: attr.refs, multiple: false, value, onChange, placeholder: 'Choose…', label });
+    case 'id': return chipPicker({ kinds: attr.refs, multiple: false, value, onChange, placeholder: 'Choose…', label, make: makerFor(attr.refs) });
     case 'ids': return attr.refs && attr.refs.length
-      ? chipPicker({ kinds: attr.refs, multiple: true, value, onChange, placeholder: 'Add…', label })
+      ? chipPicker({ kinds: attr.refs, multiple: true, value, onChange, placeholder: 'Add…', label, make: makerFor(attr.refs) })
       : listBox(value, onChange);
     case 'texts': return listBox(value, onChange);
     case 'map': return mapEditor(value, onChange);
@@ -399,13 +499,22 @@ export function field(kind, attr0, value, onChange, opt) {
   const control = widget(kind, attr, value, onChange);
   const help = h('p', { class: 'doc', hidden: true, text: attr.doc || '' });
   const q = attr.doc ? h('button', { type: 'button', class: 'help', 'aria-label': 'What is ' + labelOf(attr.name) + '?', title: 'What is this?', onclick: () => { help.hidden = !help.hidden; } }, icon('help', 15)) : null;
+  const lab = h('label', { text: labelOf(attr.name) });
   const node = h('div', { class: 'field', 'data-name': attr.name },
-    h('div', { class: 'flabel' }, h('label', { for: id, text: labelOf(attr.name) }), attr.required ? h('span', { class: 'req', title: 'Required', text: '*' }) : null, q,
+    h('div', { class: 'flabel' }, lab, attr.required ? h('span', { class: 'req', title: 'Required', text: '*' }) : null, q,
       opt && opt.onRemove ? h('button', { type: 'button', class: 'iconbtn right', 'aria-label': 'Remove ' + labelOf(attr.name), title: 'Remove this field', onclick: opt.onRemove }, icon('x', 14)) : null),
     help, control.node);
-  // the label points at the first thing that can take the focus
+  // A click on the label goes to the control when there is one control: a text box, a select. A control made of several buttons or boxes
+  // is named by the label instead. If the label pointed at its first button, a click on the label would press it.
+  if (control.node.matches('input,select,textarea')) {
+    control.node.id = id;
+    lab.setAttribute('for', id);
+  } else {
+    lab.id = id + '-l';
+    if (!control.node.getAttribute('role')) control.node.setAttribute('role', 'group');
+    control.node.setAttribute('aria-labelledby', lab.id);
+  }
   const first = control.node.matches('input,select,textarea,button') ? control.node : control.node.querySelector('input,select,textarea,button');
-  if (first) first.id = id;
   return { attr, node, get: control.get, focus: () => (first ? first.focus() : null) };
 }
 
@@ -414,12 +523,13 @@ export function field(kind, attr0, value, onChange, opt) {
 // sentence of their help.
 let outside = null; // the click that closes the menu of the form that is on the page
 export function recordForm(kind, original, onChange) {
+  drafts.clear(); // what an earlier form made on the way is not this form's
   const info = S.kinds[kind];
   const defs = (info.attributes || []).filter((a) => !readOnly(kind, a));
   // notes come last
   defs.sort((a, b) => (a.name === 'notes') - (b.name === 'notes'));
   const fields = defs.map((a) => {
-    const f = { def: a, shown: !!a.required || hasValue(original[a.name]) };
+    const f = { def: a, shown: !!a.required || hasValue(original[a.name]) || (NEEDED[kind] || []).includes(a.name) };
     f.make = () => {
       f.f = field(kind, a, original[a.name], onChange, a.required ? null : { onRemove: () => hide(f) });
       return f.f;
@@ -429,14 +539,14 @@ export function recordForm(kind, original, onChange) {
   const list = h('div', { class: 'fields' });
   const menuBox = h('div', { class: 'addfield' });
   const pop = h('div', { class: 'menu', hidden: true });
-  const button = h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'true', onclick: () => { pop.hidden = !pop.hidden; } }, icon('plus', 14), ' Add a field');
+  const button = h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'true', 'aria-expanded': 'false', onclick: () => { pop.hidden = !pop.hidden; button.setAttribute('aria-expanded', String(!pop.hidden)); } }, icon('plus', 14), ' Add a field');
 
   const paintMenu = () => {
     clear(pop);
     const rest = fields.filter((f) => !f.shown);
     menuBox.hidden = rest.length === 0;
     for (const f of rest) {
-      pop.append(h('button', { type: 'button', class: 'menu-i', onclick: () => { pop.hidden = true; show(f); } },
+      pop.append(h('button', { type: 'button', class: 'menu-i', onclick: () => { pop.hidden = true; button.setAttribute('aria-expanded', 'false'); show(f); } },
         h('strong', { text: labelOf(f.def.name) }), h('span', { class: 'muted', text: firstSentence(resolveAttr(kind, f.def).doc) })));
     }
   };
@@ -450,9 +560,10 @@ export function recordForm(kind, original, onChange) {
 
   for (const f of fields) if (f.shown) place(f);
   menuBox.append(button, pop);
+  menuBox.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !pop.hidden) { pop.hidden = true; button.setAttribute('aria-expanded', 'false'); button.focus(); } });
   paintMenu();
   if (outside) document.removeEventListener('click', outside);
-  outside = (e) => { if (!menuBox.contains(e.target)) pop.hidden = true; };
+  outside = (e) => { if (!menuBox.contains(e.target)) { pop.hidden = true; button.setAttribute('aria-expanded', 'false'); } };
   document.addEventListener('click', outside);
 
   // changes is what the form changes in the record: the attributes that differ, and null for one that was emptied.
@@ -466,11 +577,11 @@ export function recordForm(kind, original, onChange) {
       if (cur === INVALID) { invalid = true; continue; }
       if (cur === undefined) { if (hasValue(orig)) out[name] = null; continue; }
       const a = resolveAttr(kind, f.def).type === 'ids' && typeof orig === 'string' ? [orig] : orig;
-      if (!same(cur, a)) out[name] = cur;
+      if (!same(cur, a)) out[name] = inSchemaOrder(kind, f.def, cur);
     }
     return { attrs: out, invalid };
   };
-  return { node: h('div', {}, list, menuBox), changes, focusFirst: () => { const f = fields.find((x) => x.shown && x.f); if (f) f.f.focus(); } };
+  return { node: h('div', {}, list, menuBox), changes, made: madeFor, focusFirst: () => { const f = fields.find((x) => x.shown && x.f); if (f) f.f.focus(); } };
 }
 
 export { readOnly, hasValue };
@@ -479,6 +590,7 @@ export { readOnly, hasValue };
 // back from export has its keys sorted, and writing it back so would change the look of the file.
 export function inSchemaOrder(kind, attr0, value) {
   const attr = resolveAttr(kind, attr0);
+  if (attr.type === 'blocks' && Array.isArray(value)) return value.map((v) => inSchemaOrder(kind, Object.assign({}, attr, { type: 'block' }), v));
   if (!value || typeof value !== 'object' || Array.isArray(value) || attr.type !== 'block' || !attr.attributes) return value;
   const out = {};
   for (const sub of attr.attributes) if (sub.name in value) out[sub.name] = inSchemaOrder(kind, sub, value[sub.name]);

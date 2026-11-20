@@ -3,15 +3,15 @@
 // of a threat scenario. They are drawn by the same command as assess diagram and follow the theme of the page. A click on a part opens
 // its record.
 
-import { h, tokenValue, plural } from './lib.js';
-import { rec } from './data.js';
+import { h, plural } from './lib.js';
+import { S, rec } from './data.js';
 
 // picture fetches a picture and gives it as an element of this page. The file brings its own style and a white background for when
 // it stands alone. The page has the style already (tokens.css), so both are taken out, and the policy of the page allows no inline style.
 export async function picture(query) {
   let text = '';
   try {
-    const res = await fetch('/diagram.svg?t=' + encodeURIComponent(tokenValue()) + '&' + query, { cache: 'no-store' });
+    const res = await fetch('/diagram.svg?t=' + encodeURIComponent(S.view) + '&' + query, { cache: 'no-store' });
     text = await res.text();
     if (!res.ok) return h('p', { class: 'muted', text: firstLine(text) || 'The picture could not be drawn.' });
   } catch (e) {

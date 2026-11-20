@@ -30,7 +30,7 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 	head := fl.String("head", "", "the last hash you kept somewhere else. It is the only way to tell that someone removed the newest iterations")
 	strict := fl.Bool("strict", false, "fail when a signature could not be checked because no key was given for it")
 	format := fl.String("format", "text", "output format: text or json")
-	if err := fl.Parse(args); err != nil {
+	if err := parseArgs(fl, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
 		}
@@ -40,7 +40,7 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return exitUsage
 	}
-	dir, ok := oneDir(fl, "verify", stderr)
+	dir, ok := oneDir(fl, o)
 	if !ok {
 		return exitUsage
 	}
@@ -84,7 +84,7 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(w, "iteration %d  %s  %s  %s\n", st.Number, iteration.Show(st.Date), shortHash(st.Hash), state)
 		for _, s := range st.Signatures {
-			fmt.Fprintf(w, "  signed by %s: %s\n", s.By, s.State)
+			fmt.Fprintf(w, "  signed by %s (key %s): %s\n", s.By, shortHash(s.Key), s.State)
 		}
 		for _, m := range problems[st.Number] {
 			fmt.Fprintf(w, "  %s\n", m)
@@ -144,7 +144,14 @@ func loadIterations(o *output, dir string) (*model.Workspace, bool) {
 		}
 		broken.Sort()
 		o.show(broken)
-		fmt.Fprintf(o.stderr, "assess %s: %s cannot be read. Fix it first\n", o.cmd, load.IterationsFile)
+		bad := load.IterationsFile
+		if broken[0].Loc.File != load.IterationsFile {
+			bad = broken[0].Loc.File
+		}
+		if bad == "" {
+			bad = load.ConfigFile
+		}
+		fmt.Fprintf(o.stderr, "assess %s: %s cannot be read. Fix it first\n", o.cmd, bad)
 		o.finish(exitFindings, broken, nil)
 		return nil, false
 	}

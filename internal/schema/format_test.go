@@ -114,7 +114,8 @@ func TestFormatOnlyGrows(t *testing.T) {
 		t.Fatalf("there is no %s. Write it with: go test ./internal/schema -run TestFormat -update", baselineFile)
 	}
 	had := map[string]bool{}
-	for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+	// a checkout on Windows can have CRLF line endings
+	for _, l := range strings.Split(strings.TrimSpace(strings.ReplaceAll(string(data), "\r\n", "\n")), "\n") {
 		had[l] = true
 	}
 	have := map[string]bool{}

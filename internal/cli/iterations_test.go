@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -75,12 +76,12 @@ func TestFinalizeClosesTheDecisionsAsAnIteration(t *testing.T) {
 	text := iterationsFile(t, dir)
 	for _, want := range []string{
 		"# yaml-language-server: $schema=.assess/schema-iterations.json\n",
-		"iterations:\n  - number: 1\n    date: \"2026-10-20T09:30:00Z\"\n",
+		"iterations:\n  - number: 1\n    format: assess-iteration-v2\n    date: \"2026-10-20T09:30:00Z\"\n",
 		"    by:\n      - Jane Doe\n      - Ops\n",
 		"    note: First round\n",
 		"    tool: v0.1.0\n",
 		"      api-interface-spoofing: Share 1>1 ",
-		"      update-package-tampering: Reduce 5>4 ",
+		"      update-package-tampering: Reduce 5>2 ",
 		"    hash: sha256:",
 	} {
 		if !strings.Contains(text, want) {
@@ -326,7 +327,7 @@ func TestVerifyFindsWhatWasChanged(t *testing.T) {
 	}{
 		{"a note", func(s string) string { return strings.Replace(s, "note: one", "note: ONE", 1) }, "iteration 1  2026-10-20 09:30:00Z"},
 		{"a decision", func(s string) string {
-			return strings.Replace(s, "update-package-tampering: Reduce 5>4", "update-package-tampering: Accept 5>4", 1)
+			return strings.Replace(s, "update-package-tampering: Reduce 5>2", "update-package-tampering: Accept 5>2", 1)
 		}, "iteration 1  2026-10-20 09:30:00Z"},
 		{"a date", func(s string) string {
 			return strings.Replace(s, `"2026-10-27T09:30:00Z"`, `"2026-10-28T09:30:00Z"`, 1)
@@ -464,7 +465,7 @@ func TestSignAndVerify(t *testing.T) {
 
 	// without keys the signatures are listed and not checked
 	v := run(t, "verify", dir)
-	if v.code != 0 || !strings.Contains(v.out, "signed by Jane Doe: not checked") || !strings.Contains(v.err, "3 signatures not checked") && !strings.Contains(v.err, "2 signatures not checked") {
+	if v.code != 0 || !signedBy(v.out, "Jane Doe", "not checked") || !strings.Contains(v.err, "3 signatures not checked") && !strings.Contains(v.err, "2 signatures not checked") {
 		t.Errorf("exit %d\n%s%s", v.code, v.out, v.err)
 	}
 	if v := run(t, "verify", "-strict", dir); v.code != 1 || !strings.Contains(v.err, "could not be checked") {
@@ -477,14 +478,14 @@ func TestSignAndVerify(t *testing.T) {
 		data, _ := os.ReadFile(k.pub)
 		os.WriteFile(filepath.Join(pubs, filepath.Base(k.pub)), data, 0o644)
 	}
-	if v := run(t, "verify", "-strict", "-keys", pubs, dir); v.code != 0 || !strings.Contains(v.out, "signed by Jane Doe: valid") || !strings.Contains(v.out, "signed by Ops: valid") {
+	if v := run(t, "verify", "-strict", "-keys", pubs, dir); v.code != 0 || !signedBy(v.out, "Jane Doe", "valid") || !signedBy(v.out, "Ops", "valid") {
 		t.Errorf("exit %d\n%s%s", v.code, v.out, v.err)
 	}
 	// with one key only, the other signature is not checked
 	if v := run(t, "verify", "-strict", "-keys", jane.pub, dir); v.code != 1 {
 		t.Errorf("exit %d\n%s", v.code, v.out)
 	}
-	if v := run(t, "verify", "-keys", jane.pub, dir); v.code != 0 || !strings.Contains(v.out, "signed by Ops: not checked") {
+	if v := run(t, "verify", "-keys", jane.pub, dir); v.code != 0 || !signedBy(v.out, "Ops", "not checked") {
 		t.Errorf("exit %d\n%s", v.code, v.out)
 	}
 
@@ -512,8 +513,26 @@ func TestAWrongSignatureIsFound(t *testing.T) {
 	raw[0] ^= 0xff
 	testproject.Write(t, dir, "iterations.yaml", text[:i]+base64.StdEncoding.EncodeToString(raw)+text[i+strings.Index(text[i:], "\n"):])
 	r := run(t, "verify", "-keys", jane.pub, dir)
-	if r.code != 1 || !strings.Contains(r.out, "signed by Jane: invalid") || !strings.Contains(r.out, "the signature of Jane does not match the hash") {
+	if r.code != 1 || !signedBy(r.out, "Jane", "invalid") || !strings.Contains(r.out, "the signature of Jane does not match the hash") {
 		t.Errorf("exit %d\n%s", r.code, r.out)
+	}
+}
+
+func TestASignatureCopiedUnderAnotherNameIsNotASecondPerson(t *testing.T) {
+	dir := twoIterations(t)
+	jane := newKeys(t, t.TempDir(), "jane")
+	mustRun(t, "sign", "-key", jane.priv, "-by", "Jane", dir)
+	text := iterationsFile(t, dir)
+	start := strings.Index(text, "- by: Jane")
+	end := start + strings.Index(text[start:], "sig: ")
+	end += strings.Index(text[end:], "\n") + 1
+	entry := text[start:end]
+	indent := text[strings.LastIndex(text[:start], "\n")+1 : start]
+	copied := strings.Replace(entry, "Jane", "Bob", 1)
+	testproject.Write(t, dir, "iterations.yaml", text[:end]+indent+copied+text[end:])
+	r := run(t, "verify", "-keys", jane.pub, dir)
+	if r.code != 1 || !strings.Contains(r.out, "uses a key that signed this iteration already") || !signedBy(r.out, "Bob", "invalid") {
+		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
 	}
 }
 
@@ -674,7 +693,7 @@ func TestASignatureMadeElsewhereIsCheckedAndWritten(t *testing.T) {
 	if code != 0 || !strings.Contains(out.String(), "signed iteration 2 as Jane Doe") {
 		t.Fatalf("exit %d\n%s%s", code, out.String(), errb.String())
 	}
-	if r := run(t, "verify", "-keys", jane.pub, "-strict", dir); r.code != 0 || !strings.Contains(r.out, "signed by Jane Doe: valid") {
+	if r := run(t, "verify", "-keys", jane.pub, "-strict", dir); r.code != 0 || !signedBy(r.out, "Jane Doe", "valid") {
 		t.Errorf("verify reads the signature that was made elsewhere: %+v", r)
 	}
 }
@@ -699,6 +718,42 @@ func TestASignatureThatDoesNotFitIsRefusedAndNothingIsWritten(t *testing.T) {
 		}
 		if iterationsFile(t, dir) != before {
 			t.Errorf("%s: a refused signature writes nothing", name)
+		}
+	}
+}
+
+// signedBy says whether the output of verify has the line of a signature: who, the start of the key and the state.
+func signedBy(out, who, state string) bool {
+	return regexp.MustCompile(`signed by ` + regexp.QuoteMeta(who) + ` \(key [0-9a-f]+\): ` + state).MatchString(out)
+}
+
+// The example holds iterations of v1, with short digests. A new iteration is written in v2, and the decisions are compared with the
+// last one in its own format, so a change to another file does not make every rationale look changed.
+func TestANewIterationAfterOneOfV1ComparesInItsFormat(t *testing.T) {
+	dir := example(t)
+	testproject.Replace(t, dir, "project.yaml", "description:", "description: Changed.")
+	r := run(t, "finalize", "-dry-run", "-format", "json", "-date", "2026-11-01T09:00:00Z", dir)
+	var env struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Iteration struct {
+				Format    string            `json:"format"`
+				Decisions map[string]string `json:"decisions"`
+			} `json:"iteration"`
+			Changes []struct {
+				ID string `json:"id"`
+			} `json:"changes"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(r.out), &env); err != nil || !env.OK {
+		t.Fatalf("exit %d: %v\n%s%s", r.code, err, r.out, r.err)
+	}
+	if env.Result.Iteration.Format != "assess-iteration-v2" || len(env.Result.Changes) != 0 {
+		t.Errorf("format %q, changes %v", env.Result.Iteration.Format, env.Result.Changes)
+	}
+	for id, d := range env.Result.Iteration.Decisions {
+		if f := strings.Fields(d); len(f) != 3 || len(f[2]) != 64 {
+			t.Errorf("%s: %q", id, d)
 		}
 	}
 }

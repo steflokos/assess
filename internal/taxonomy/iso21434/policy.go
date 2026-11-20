@@ -4,6 +4,7 @@
 package iso21434
 
 import (
+	"regexp"
 	"slices"
 
 	"github.com/steflokos/assess/internal/yamlx"
@@ -76,7 +77,14 @@ var stakeholderValues = []string{"roaduser", "oem", "supplier"}
 func StakeholderValues() []string        { return slices.Clone(stakeholderValues) }
 func (Stakeholder) EnumValues() []string { return slices.Clone(stakeholderValues) }
 func (v Stakeholder) Valid() bool        { return slices.Contains(stakeholderValues, string(v)) }
+
+// UnmarshalYAML reads one of the three stakeholders that every project has, or a word of the policy's impact.parties, which
+// the policy checks once it knows them.
 func (v *Stakeholder) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode && partyWordRe.MatchString(n.Value) && !slices.Contains(stakeholderValues, n.Value) {
+		*v = Stakeholder(n.Value)
+		return nil
+	}
 	s, err := yamlx.DecodeEnum(n, "stakeholder", stakeholderValues)
 	if err != nil {
 		return err
@@ -85,40 +93,4 @@ func (v *Stakeholder) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
-// ScalabilityMode says how scalability enters the risk: not at all (the strict
-// impact by feasibility matrix, as ISO/SAE 21434 has it), as a raise of the risk
-// value per scalability (escalator), or as a third axis of the matrix.
-type ScalabilityMode string
-
-var scalabilityModeValues = []string{"ignored", "escalator", "matrix"}
-
-func ScalabilityModeValues() []string        { return slices.Clone(scalabilityModeValues) }
-func (ScalabilityMode) EnumValues() []string { return slices.Clone(scalabilityModeValues) }
-func (v ScalabilityMode) Valid() bool        { return slices.Contains(scalabilityModeValues, string(v)) }
-func (v *ScalabilityMode) UnmarshalYAML(n *yaml.Node) error {
-	s, err := yamlx.DecodeEnum(n, "scalability mode", scalabilityModeValues)
-	if err != nil {
-		return err
-	}
-	*v = ScalabilityMode(s)
-	return nil
-}
-
-// ScalabilityOf says which step of a path sets its scalability: the narrowest
-// step (bottleneck), the narrowest of the steps nothing has to precede (initial),
-// or the widest step (broadest, the worst case).
-type ScalabilityOf string
-
-var scalabilityOfValues = []string{"bottleneck", "initial", "broadest"}
-
-func ScalabilityOfValues() []string        { return slices.Clone(scalabilityOfValues) }
-func (ScalabilityOf) EnumValues() []string { return slices.Clone(scalabilityOfValues) }
-func (v ScalabilityOf) Valid() bool        { return slices.Contains(scalabilityOfValues, string(v)) }
-func (v *ScalabilityOf) UnmarshalYAML(n *yaml.Node) error {
-	s, err := yamlx.DecodeEnum(n, "scalability source", scalabilityOfValues)
-	if err != nil {
-		return err
-	}
-	*v = ScalabilityOf(s)
-	return nil
-}
+var partyWordRe = regexp.MustCompile(`^[a-z][a-z0-9]*$`)

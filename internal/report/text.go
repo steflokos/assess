@@ -10,12 +10,14 @@ package report
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/steflokos/assess/internal/attack"
 	"github.com/steflokos/assess/internal/engine"
 	"github.com/steflokos/assess/internal/model"
+	"github.com/steflokos/assess/internal/taxonomy/iso21434"
 )
 
 // plural reads "1 path" or "3 paths".
@@ -34,6 +36,12 @@ func Eval(w io.Writer, rep *engine.Report) {
 	}
 	if rep.Rules != nil {
 		fmt.Fprintf(w, "combine steps:    %s\ncombine controls: %s\n", ruleLine(rep.Rules.Steps), ruleLine(rep.Rules.Controls))
+		if rep.Rules.Cap {
+			fmt.Fprintln(w, "cap:              each factor stops at the points of the highest key of its table")
+		}
+		if rep.Rules.Days {
+			fmt.Fprintln(w, "days:             elapsed time adds up as days, and the total turns back into a key")
+		}
 	}
 	if rep.Risk != nil {
 		fmt.Fprintf(w, "impact:           categories %s, stakeholders %s\nscalability:      %s\n", rep.Risk.ImpactAcross, rep.Risk.ImpactBetween, scalabilityText(rep.Risk))
@@ -73,6 +81,9 @@ func Eval(w io.Writer, rep *engine.Report) {
 		}
 	}
 	tw.Flush()
+	if rep.Risk != nil && rep.Risk.Scalability == "shift" {
+		fmt.Fprintln(w, "the impact shown is the one rated for one vehicle. The risk is read at the impact that scalability raised for the path. assess explain shows how")
+	}
 	var noRisk []engine.Result
 	for _, r := range rep.Threats {
 		if len(r.RiskIssues) > 0 {
@@ -82,7 +93,7 @@ func Eval(w io.Writer, rep *engine.Report) {
 	if len(noRisk) > 0 {
 		fmt.Fprintf(w, "\nrisk not calculated (%d):\n", len(noRisk))
 		for _, r := range noRisk {
-			fmt.Fprintf(w, "  %s: %s\n", r.Threat, strings.Join(r.RiskIssues, "; "))
+			fmt.Fprintf(w, "  %s: %s\n", r.Threat, strings.Join(r.RiskIssues, ", "))
 		}
 	}
 	if len(open) > 0 {
@@ -98,7 +109,7 @@ func Eval(w io.Writer, rep *engine.Report) {
 			if len(reasons) == 0 {
 				reasons = []string{"the policy lacks values for it (see above)"}
 			}
-			fmt.Fprintf(w, "  %s: %s\n", r.Threat, strings.Join(reasons, "; "))
+			fmt.Fprintf(w, "  %s: %s\n", r.Threat, strings.Join(reasons, ", "))
 		}
 	}
 }
@@ -163,11 +174,16 @@ func worstRisk(r engine.Result) string {
 
 // scalabilityText says how scalability counts, in a few words.
 func scalabilityText(r *engine.RiskRules) string {
-	switch r.Scalability {
-	case "escalator", "matrix":
-		return r.Scalability + ", from the " + r.ScalabilityOf + " step"
+	if r.Scalability != "shift" {
+		return "ignored"
 	}
-	return "ignored"
+	var parts []string
+	for _, sv := range iso21434.ScalabilityValues() {
+		if n, ok := r.Shift[sv]; ok {
+			parts = append(parts, fmt.Sprintf("%s +%d", sv, n))
+		}
+	}
+	return "raises the impact: " + strings.Join(parts, ", ") + " levels, set by the narrowest step of a path"
 }
 
 // ruleLine reads "ET sum, SE max, KoIC max, WoO max, Eq max".
@@ -188,6 +204,9 @@ func Explain(w io.Writer, ws *model.Workspace, rep *engine.Report, r engine.Resu
 // explain is Explain with the index of the attack records, which a caller that writes many worksheets builds once.
 func explain(w io.Writer, x *attack.Index, ws *model.Workspace, rep *engine.Report, r engine.Result, all bool) {
 	fmt.Fprintf(w, "%s  %s\n", r.Threat, r.Name)
+	if r.Link != "" {
+		fmt.Fprintf(w, "risk %s  %s\n", r.UID, r.Link)
+	}
 	for _, p := range rep.Policy {
 		fmt.Fprintln(w, "policy:", p)
 	}
@@ -198,6 +217,12 @@ func explain(w io.Writer, x *attack.Index, ws *model.Workspace, rep *engine.Repo
 		fmt.Fprintln(tw, "  steps\t"+strings.Join(rep.Rules.Steps[:], "\t"))
 		fmt.Fprintln(tw, "  controls\t"+strings.Join(rep.Rules.Controls[:], "\t"))
 		tw.Flush()
+		if rep.Rules.Cap {
+			fmt.Fprintln(w, "cap: each factor stops at the points of the highest key of its table (feasibility.cap)")
+		}
+		if rep.Rules.Days {
+			fmt.Fprintln(w, "days: elapsed time adds up as days (ET0 1, ET1 7, ET2 30, ET3 180, ET4 365), and the total turns back into a key (feasibility.days)")
+		}
 		fmt.Fprintln(w, "levels: "+bandLine(ws.Policy.Feasibility.Levels))
 	}
 	for _, why := range r.Issues {
@@ -244,7 +269,7 @@ func explain(w io.Writer, x *attack.Index, ws *model.Workspace, rep *engine.Repo
 	if len(r.Damages) > 0 {
 		fmt.Fprintln(w, "\nrisk per damage scenario")
 		if rep.Risk != nil && rep.Risk.Scalability != "ignored" {
-			fmt.Fprintln(w, "the risk of every path is looked up from its feasibility and its scalability. The highest decides, and a tie goes to the easier path")
+			fmt.Fprintln(w, "the impact is raised for the scalability of each path, and the risk of every path is looked up from the raised impact and its feasibility. The highest decides, and a tie goes to the easier path")
 		}
 		for _, d := range r.Damages {
 			printDamage(w, d, r, rep.Risk)
@@ -285,13 +310,12 @@ func riskPairInt(base, residual *int) string {
 	return text(base) + " -> " + text(residual)
 }
 
-// scalabilityLine reads "Single Vehicle (taken from the bottleneck. Initial Fleet-Wide, bottleneck Single Vehicle,
-// broadest Fleet-Wide)".
+// scalabilityLine reads "Single Vehicle (the narrowest step of the path)".
 func scalabilityLine(sc *engine.PathScalability) string {
 	if len(sc.Missing) > 0 {
 		return "not known, " + strings.Join(sc.Missing, ", ") + " has no scalability"
 	}
-	return fmt.Sprintf("%s  (taken from the %s. Initial %s, bottleneck %s, broadest %s)", sc.Value, sc.Of, sc.Initial, sc.Bottleneck, sc.Broadest)
+	return sc.Value + "  (the narrowest step of the path)"
 }
 
 // printDamage shows the impact of a damage scenario stage by stage and the risk for both results.
@@ -323,7 +347,7 @@ func printDamage(w io.Writer, d engine.Damage, r engine.Result, rules *engine.Ri
 		if run.o == nil {
 			continue
 		}
-		fmt.Fprintf(w, "    %-9s %s, %s\n", run.name, decidingLevel(run.o, run.risk), riskDerivation(run.risk, rules))
+		fmt.Fprintf(w, "    %-9s %s, %s\n", run.name, decidingLevel(run.o, run.risk), riskDerivation(run.risk))
 	}
 }
 
@@ -368,19 +392,26 @@ func stageResult(rule, level string, total *int) string {
 	return rule + " " + level
 }
 
-// riskDerivation reads "matrix cell 3, Fleet-Wide +2 (cap 5), risk 5".
-func riskDerivation(r *engine.Risk, rules *engine.RiskRules) string {
+// riskDerivation reads "impact Major, risk 4", or with scalability "Fleet-Wide raises the impact from Moderate to Severe (+2), risk 4".
+func riskDerivation(r *engine.Risk) string {
 	if r == nil {
 		return "risk not calculated"
 	}
 	switch {
-	case rules != nil && rules.Scalability == "escalator":
-		return fmt.Sprintf("matrix cell %d, %s +%d (cap %d), risk %d", r.Cell, r.Scalability, r.Raise, *r.Cap, r.Value)
-	case rules != nil && rules.Scalability == "matrix":
-		return fmt.Sprintf("matrix for %s: cell %d, risk %d", r.Scalability, r.Cell, r.Value)
+	case r.Scalability != "" && r.Raised == r.Impact:
+		return fmt.Sprintf("%s keeps the impact at %s, risk %d", r.Scalability, r.Impact, r.Value)
+	case r.Scalability != "":
+		from, to := slices.Index(impactSteps, r.Impact), slices.Index(impactSteps, r.Raised)
+		if to-from < r.Shift { // the shift is more than there is room for
+			return fmt.Sprintf("%s raises the impact from %s to %s (shift %d, stops at the most severe level), risk %d", r.Scalability, r.Impact, r.Raised, r.Shift, r.Value)
+		}
+		return fmt.Sprintf("%s raises the impact from %s to %s (+%d), risk %d", r.Scalability, r.Impact, r.Raised, r.Shift, r.Value)
 	}
-	return fmt.Sprintf("matrix cell %d, risk %d", r.Cell, r.Value)
+	return fmt.Sprintf("impact %s, risk %d", r.Impact, r.Value)
 }
+
+// impactSteps lists the impact levels, least severe first.
+var impactSteps = []string{"Negligible", "Moderate", "Major", "Severe"}
 
 func bandLine(bands []model.Band) string {
 	parts := make([]string, len(bands))
@@ -485,9 +516,16 @@ func printWorksheet(w io.Writer, p engine.Path, rules *engine.Rules) {
 			row(tw, "bypass", e.ID+" (bypassed by its threatenedby steps, which are among the steps above)", make([]string, len(engine.Factors)))
 		}
 	}
+	before := p.Vector
+	if p.Uncapped != nil {
+		before = *p.Uncapped
+	}
 	if defeats {
 		row(tw, "stage 2", "controls combined by", rules.Controls[:])
-		row(tw, "", "result", numbers(p.Vector))
+		row(tw, "", "result", numbers(before))
+	}
+	if p.Uncapped != nil {
+		row(tw, "cap", "each factor stops at the top of its scale", numbers(p.Vector))
 	}
 	tw.Flush()
 	fmt.Fprintf(w, "  total %d = %s  ->  %s\n", p.Total, strings.Join(numbers(p.Vector), " + "), p.Level)

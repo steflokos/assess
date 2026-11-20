@@ -5,7 +5,9 @@ package edit
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"sort"
 	"strings"
@@ -27,6 +29,9 @@ type fileText struct {
 	roots []*recNode
 	edits []edit
 	isNew bool // the file does not exist yet
+	// unsafe, when it is not empty, says why the file cannot be edited as lines. The records in it can still be found, so that a
+	// change set that names one is refused and not taken for a change of nothing.
+	unsafe string
 }
 
 // recNode is a record in a file.
@@ -68,12 +73,30 @@ func parseFile(name string, data []byte) (*fileText, error) {
 	if n := len(f.lines); n > 0 && f.lines[n-1] == "" {
 		f.lines = f.lines[:n-1]
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, err
+	// go-yaml counts these as the end of a line, and a person who reads the file by lines does not
+	if i := strings.IndexAny(text, "\u0085\u2028\u2029"); i >= 0 {
+		f.unsafe = fmt.Sprintf("has a line separator character (U+0085, U+2028 or U+2029) on line %d that editors do not show", strings.Count(text[:i], "\n")+1)
 	}
-	if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 && doc.Content[0].Kind == yaml.MappingNode {
-		f.roots = f.records(doc.Content[0], nil, len(f.lines))
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	docs := 0
+	for {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 && !(doc.Content[0].Kind == yaml.ScalarNode && doc.Content[0].Tag == "!!null") {
+			docs++ // a document that is empty, such as a --- at the end of a file, is not a second one
+			if docs > 1 {
+				f.unsafe = fmt.Sprintf("has more than one YAML document, the second one from line %d", doc.Content[0].Line)
+			}
+		}
+		if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 && doc.Content[0].Kind == yaml.MappingNode {
+			f.roots = append(f.roots, f.records(doc.Content[0], nil, len(f.lines))...)
+		}
 	}
 	return f, nil
 }
@@ -82,12 +105,37 @@ func blank(s string) bool   { return strings.TrimSpace(s) == "" }
 func comment(s string) bool { return strings.HasPrefix(strings.TrimSpace(s), "#") }
 
 // trim moves end up past the blank lines and the comment lines that follow the last line of a block: they
-// belong to what comes next. A block scalar keeps its comment-looking lines, which are text.
-func (f *fileText) trim(start, end int, block bool) int {
-	for end > start && (blank(f.lines[end-1]) || (!block && comment(f.lines[end-1]))) {
+// belong to what comes next. A block scalar keeps the comment-looking lines that are part of its text. keyIndent is
+// the number of columns before the key of a block scalar, and -1 for a value that is not one.
+func (f *fileText) trim(start, end, keyIndent int) int {
+	if keyIndent >= 0 {
+		return f.trimText(start, end, keyIndent)
+	}
+	for end > start && (blank(f.lines[end-1]) || comment(f.lines[end-1])) {
 		end--
 	}
 	return end
+}
+
+// trimText is trim for a block scalar. Its text is the lines that are indented deeper than its key. A line that is less deep, such as a
+// comment at the start of the next section, is not part of it. The indent of the first line of the text is not the measure: a text
+// whose first line starts with spaces is written with an indentation indicator (|2-), and its other lines are less deep than the first.
+func (f *fileText) trimText(start, end, keyIndent int) int {
+	for end > start && (blank(f.lines[end-1]) || indentOf(f.lines[end-1]) <= keyIndent) {
+		end--
+	}
+	return end
+}
+
+// indentOf is the number of spaces before the text of a line.
+func indentOf(s string) int { return len(s) - len(strings.TrimLeft(s, " ")) }
+
+// blockIndent is the indent of the key of a block scalar, and -1 when the value is anything else.
+func blockIndent(key, val *yaml.Node) int {
+	if isBlock(val) {
+		return key.Column - 1
+	}
+	return -1
 }
 
 func isBlock(n *yaml.Node) bool {
@@ -127,7 +175,7 @@ func (f *fileText) records(m *yaml.Node, parent *recNode, limit int) []*recNode 
 					continue
 				}
 				a := &attrNode{name: k.Value, key: k, val: v, start: k.Line}
-				a.end = f.trim(a.start, kraw, isBlock(v))
+				a.end = f.trim(a.start, kraw, blockIndent(k, v))
 				r.attrs = append(r.attrs, a)
 				lastEnd = a.end
 			}
@@ -136,7 +184,7 @@ func (f *fileText) records(m *yaml.Node, parent *recNode, limit int) []*recNode 
 			r.end = r.start // an empty record: only its heading
 		default:
 			r.flow = true // the body is written on the heading line, or in flow style: it cannot be edited as lines
-			r.end = f.trim(r.start, raw, false)
+			r.end = f.trim(r.start, raw, -1)
 		}
 		out = append(out, r)
 	}
@@ -187,6 +235,9 @@ func (f *fileText) sorted() ([]edit, error) {
 		if es[i].at != es[j].at {
 			return es[i].at < es[j].at
 		}
+		if (es[i].n == 0) != (es[j].n == 0) {
+			return es[i].n == 0 // an insertion at a line goes before what replaces that line
+		}
 		return es[i].seq < es[j].seq
 	})
 	var out []edit
@@ -208,6 +259,9 @@ func (f *fileText) sorted() ([]edit, error) {
 
 // result applies the edits and returns the new text of the file.
 func (f *fileText) result() ([]byte, error) {
+	if f.unsafe != "" && len(f.edits) > 0 {
+		return nil, fmt.Errorf("%s %s, so assess does not edit it. Change it in your editor", f.name, f.unsafe)
+	}
 	es, err := f.sorted()
 	if err != nil {
 		return nil, err

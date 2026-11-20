@@ -79,15 +79,29 @@ type Result struct {
 // skipped too.
 var skipDirs = map[string]bool{"out": true, "vendor": true, "node_modules": true}
 
+// Skipped says whether a folder or file name is left out when the record files are searched: a name that starts with a
+// dot, or a folder that holds other things than records.
+func Skipped(name string) bool { return strings.HasPrefix(name, ".") || skipDirs[name] }
+
 // Load reads the project rooted at root.
 func Load(root string) *Result {
 	r := &Result{Index: source.NewIndex()}
+	if links := LinksOut(root); len(links) > 0 { // before anything is read through a link
+		for _, rel := range links {
+			r.Diags.Errorf(CodeUnreadable, source.Loc{File: rel}, "%s", LinkText(rel))
+		}
+		return r
+	}
 	cfgPath := filepath.Join(root, ConfigFile)
 	cfgBytes, err := os.ReadFile(cfgPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
+			where := root
+			if root == "." || root == "" {
+				where = "this folder"
+			}
 			r.Diags.Errorf(CodeNoWorkspace, source.Loc{File: ConfigFile},
-				"%s has no %s. Run assess init to create a project", root, ConfigFile)
+				"%s has no %s. Run assess init to create a project", where, ConfigFile)
 		} else {
 			r.Diags.Errorf(CodeUnreadable, source.Loc{File: ConfigFile}, "%v", err)
 		}
@@ -101,6 +115,7 @@ func Load(root string) *Result {
 	r.loadIterations(ws, root)
 	r.loadPolicy(ws, root)
 	r.loadTemplate(ws, root)
+	r.checkKeys(ws)
 
 	files, ignored, err := discover(root, ws.PolicyFile)
 	if err != nil {
@@ -110,8 +125,14 @@ func Load(root string) *Result {
 	for _, rel := range ignored {
 		r.Diags.Warnf(CodeIgnoredFile, source.Loc{File: rel}, "%s", ignoredText(rel, ws.PolicyFile))
 	}
-	r.Files = files
+	rootReal, _ := filepath.EvalSymlinks(root)
+	r.Files = nil
 	for _, rel := range files {
+		if leavesProject(rootReal, filepath.Join(root, filepath.FromSlash(rel))) {
+			r.Diags.Errorf(CodeUnreadable, source.Loc{File: rel}, "%s", LinkText(rel))
+			continue
+		}
+		r.Files = append(r.Files, rel)
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
 			r.Diags.Errorf(CodeUnreadable, source.Loc{File: rel}, "%v", err)
@@ -205,6 +226,9 @@ func (r *Result) loadConfig(ws *model.Workspace, data []byte) {
 		r.Diags.Errorf(CodeUnsupportedAPI, at("apiVersion"),
 			"apiVersion %q is not supported. This version reads %q", ws.Config.APIVersion, model.APIVersion)
 	}
+	if p := ws.Config.Port; p != 0 && (p < 1024 || p > 65535) {
+		r.Diags.Errorf(CodeInvalidValue, at("port"), "port %d is not a port that assess serve can use. Write a number from 1024 to 65535", p)
+	}
 	if v := ws.Config.Version; v != "" {
 		if _, ok := model.ParseVersion(v); !ok {
 			r.Diags.Errorf(CodeBadVersion, at("version"), "version %q is not a version of assess. Write it like v0.1.0", v)
@@ -276,6 +300,9 @@ func onlyUnknownFields(ds diag.List) bool {
 	return len(ds) > 0
 }
 
+// Outside reports whether a path from assess.yaml leads out of the project.
+func Outside(rel string) bool { return outsideProject(rel, filepath.ToSlash(filepath.Clean(rel))) }
+
 // outsideProject reports whether a path from assess.yaml leads out of the project. clean is the path cleaned and written
 // with slashes. A path that starts with a slash or names a drive is outside on every system, also on Windows, where
 // /etc/passwd is not an absolute path.
@@ -296,6 +323,10 @@ func (r *Result) loadPolicy(ws *model.Workspace, root string) {
 		r.Diags.Errorf(CodeUnreadable, source.Loc{File: ConfigFile}, "policy must name a file inside the project, got %q", rel)
 		return
 	}
+	if Escapes(root, clean) {
+		r.Diags.Errorf(CodeUnreadable, source.Loc{File: clean}, "%s", LinkText(clean))
+		return
+	}
 	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(clean)))
 	if err != nil {
 		switch {
@@ -314,11 +345,44 @@ func (r *Result) loadPolicy(ws *model.Workspace, root string) {
 	if broken := r.strictDecode(clean, data, func() any { return &ws.Policy }); len(broken) > 0 && broken[0] {
 		return
 	}
+	r.checkPolicyShape(clean, nodes[0])
 	locs := source.FieldLocs(clean, nodes[0])
 	r.Index.SetPolicy(clean, locs)
 	for _, p := range ws.Policy.Problems() {
 		r.Diags.Errorf(CodePolicy, source.Nearest(locs, p.Path, source.Loc{File: clean, Line: 1}), "%s", p.Msg)
 	}
+}
+
+// policySections are the sections of the policy file. One that is written has to have something in it.
+var policySections = []string{"controls", "feasibility", "impact", "scalability", "risk"}
+
+// checkPolicyShape finds what the decoder lets through and a policy cannot hold. Every number of the policy is a whole number, and the
+// decoder cuts 1.5 to 1 without a word. A section that is written with nothing in it is not the same as a section that is left out: it
+// looks as if it were set, and it is ignored.
+func (r *Result) checkPolicyShape(file string, doc *yaml.Node) {
+	top := doc
+	if top.Kind == yaml.DocumentNode && len(top.Content) > 0 {
+		top = top.Content[0]
+	}
+	if top.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(top.Content); i += 2 {
+			key, val := top.Content[i], top.Content[i+1]
+			empty := (val.Kind == yaml.ScalarNode && val.Tag == "!!null") || (val.Kind == yaml.MappingNode && len(val.Content) == 0)
+			if empty && slices.Contains(policySections, key.Value) {
+				r.Diags.Errorf(CodePolicy, source.Loc{File: file, Line: key.Line, Col: key.Column}, "%s is empty. Write its values, or take the section out", key.Value)
+			}
+		}
+	}
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		if n.Kind == yaml.ScalarNode && n.Tag == "!!float" {
+			r.Diags.Errorf(CodePolicy, source.Loc{File: file, Line: n.Line, Col: n.Column}, "%s is not a whole number. Every number of the policy is a whole number", n.Value)
+		}
+		for _, c := range n.Content {
+			walk(c)
+		}
+	}
+	walk(doc)
 }
 
 // loadTemplate checks the report template that assess.yaml names. It must be a file inside the project. The page
@@ -333,6 +397,10 @@ func (r *Result) loadTemplate(ws *model.Workspace, root string) {
 		r.Diags.Errorf(CodeUnreadable, source.Loc{File: ConfigFile}, "template must name a file inside the project, got %q", rel)
 		return
 	}
+	if Escapes(root, clean) {
+		r.Diags.Errorf(CodeUnreadable, source.Loc{File: clean}, "%s", LinkText(clean))
+		return
+	}
 	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(clean)))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -343,6 +411,13 @@ func (r *Result) loadTemplate(ws *model.Workspace, root string) {
 		r.Diags.Errorf(CodeUnreadable, source.Loc{File: ConfigFile}, "the template %s is a folder. It must be a file", clean)
 	default:
 		ws.TemplateFile = clean
+	}
+}
+
+// checkKeys sees that the keys that assess.yaml names are inside the project, as the policy and the template are.
+func (r *Result) checkKeys(ws *model.Workspace) {
+	if rel := ws.Config.Keys; rel != "" && Outside(rel) {
+		r.Diags.Errorf(CodeUnreadable, source.Loc{File: ConfigFile}, "keys must name a file or a folder inside the project, got %q", rel)
 	}
 }
 
@@ -523,6 +598,10 @@ func classify(msg string) (code, text string) {
 				text += fmt.Sprintf(" (did you mean %s?)", near)
 			}
 			text += ". The allowed attributes are " + strings.Join(valid, ", ")
+		}
+		if typ == "ScalabilityPolicy" && slices.Contains([]string{"mode", "of", "raise", "cap", "matrix"}, field) {
+			// the policy of the first beta: scalability raised the risk value, and now it raises the impact
+			text += ". Scalability raises the impact now. Write shift: {Limited Batch: n, Fleet-Wide: n}, or leave the scalability section out to ignore scalability"
 		}
 		return CodeUnknownField, text
 	case msg == mappingNotAllowed:

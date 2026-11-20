@@ -72,10 +72,10 @@ func TestExitCodesOfTheProgram(t *testing.T) {
 	if r := assess(t, "validate", dir); r.code != 0 || !strings.Contains(r.err, "ok (13 files") {
 		t.Errorf("a project that is fine: %+v", r)
 	}
-	if r := assess(t); r.code != 2 {
-		t.Errorf("no command is a wrong call: %+v", r)
+	if r := assess(t); r.code != 0 || !strings.Contains(r.out, "usage: assess") {
+		t.Errorf("no command shows how to start: %+v", r)
 	}
-	if r := assess(t, "nothing"); r.code != 2 || !strings.Contains(r.err, `unknown command "nothing"`) {
+	if r := assess(t, "nothing"); r.code != 2 || !strings.Contains(r.err, `there is no command "nothing"`) {
 		t.Errorf("%+v", r)
 	}
 	if r := assess(t, "validate", "-nonsense"); r.code != 2 {
@@ -195,6 +195,7 @@ func TestTwoFinalizesOfTheSameFilesWriteOneIteration(t *testing.T) {
 func TestTheWebInterfaceStartsAndWantsItsToken(t *testing.T) {
 	dir := testproject.Copy(t)
 	cmd := exec.Command(binary, "serve", "-addr", "127.0.0.1:0", dir)
+	cmd.Env = append(os.Environ(), "ASSESS_CONFIG_DIR="+t.TempDir()) // the token is kept there, and not in the configuration of the person
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)

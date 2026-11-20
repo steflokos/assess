@@ -82,6 +82,20 @@ func TestValidateSaysWhatIsWrongAndWhere(t *testing.T) {
 			"unknown-field", "project.yaml", "colour is not allowed in project.yaml", true},
 		{"a policy that lacks a rating key", []edit{{"policy.yaml", "time:      {ET0: 0, ET1: 1, ET2: 4, ET3: 17, ET4: 19}", "time:      {ET0: 0, ET1: 1, ET2: 4, ET3: 17}"}},
 			"policy", "policy.yaml", "feasibility.points.time is missing ET4", true},
+		{"a scalability shift that lacks the fleet", []edit{{"policy.yaml", "shift: {Limited Batch: 1, Fleet-Wide: 2}", "shift: {Limited Batch: 1}"}},
+			"policy", "policy.yaml", "scalability.shift is missing Fleet-Wide", true},
+		{"a scalability shift above the top level", []edit{{"policy.yaml", "Fleet-Wide: 2}", "Fleet-Wide: 4}"}},
+			"policy", "policy.yaml", "from 0 to 3", true},
+		{"a fleet that raises less than a batch", []edit{{"policy.yaml", "shift: {Limited Batch: 1, Fleet-Wide: 2}", "shift: {Limited Batch: 2, Fleet-Wide: 1}"}},
+			"policy", "policy.yaml", "Fleet-Wide is less than Limited Batch", true},
+		{"a shift for one vehicle", []edit{{"policy.yaml", "shift: {Limited Batch: 1, Fleet-Wide: 2}", "shift: {Single Vehicle: 1, Limited Batch: 1, Fleet-Wide: 2}"}},
+			"invalid-value", "policy.yaml", "is not a valid scalability for a shift", true},
+		{"a number of the policy that is not whole", []edit{{"policy.yaml", "Fleet-Wide: 2}", "Fleet-Wide: 1.5}"}},
+			"policy", "policy.yaml", "1.5 is not a whole number", true},
+		{"a section of the policy with nothing in it", []edit{{"policy.yaml", "scalability:\n  shift: {Limited Batch: 1, Fleet-Wide: 2}", "scalability:\n"}},
+			"policy", "policy.yaml", "scalability is empty", true},
+		{"the escalator of the old policy", []edit{{"policy.yaml", "  shift: {Limited Batch: 1, Fleet-Wide: 2}", "  mode: escalator\n  shift: {Limited Batch: 1, Fleet-Wide: 2}"}},
+			"unknown-field", "policy.yaml", "Write shift: {Limited Batch: n, Fleet-Wide: n}", false},
 		{"a format version that is not known", []edit{{"assess.yaml", "apiVersion: assess/v1beta1", "apiVersion: assess/v9"}},
 			"unsupported-api-version", "assess.yaml", "This version reads \"assess/v1beta1\"", true},
 		{"a version that is not a version", []edit{{"assess.yaml", "version: v0.1.0", "version: banana"}},
@@ -250,7 +264,7 @@ func TestUnknownFlagAndTooManyDirectories(t *testing.T) {
 	if r := run(t, "validate", "-no-such-flag"); r.code != 2 {
 		t.Errorf("a wrong flag is a wrong call: exit %d", r.code)
 	}
-	if r := run(t, "validate", "a", "b"); r.code != 2 || !strings.Contains(r.err, "at most one directory") {
+	if r := run(t, "validate", "a", "b"); r.code != 2 || !strings.Contains(r.err, "at most one folder") {
 		t.Errorf("exit %d: %s", r.code, r.err)
 	}
 	if r := run(t, "validate", "-format", "yaml", t.TempDir()); r.code != 2 || !strings.Contains(r.err, "text or json") {

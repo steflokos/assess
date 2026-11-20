@@ -166,6 +166,17 @@
       "additionalProperties": false,
       "description": "How attack potential is added up and turned into a feasibility level.",
       "properties": {
+        "cap": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "true stops each factor of a path at the points of the highest key of its table, after the steps and the controls are combined. Steps and controls that add up then cannot rate an attacker beyond the top of the scale, such as more expertise than multiple experts. Leave it out to let the points add up without a limit."
+        },
         "combine": {
           "anyOf": [
             {
@@ -176,6 +187,17 @@
             }
           ],
           "description": "How the effort of the parts of a path adds up, factor by factor. sum adds the numbers and max takes the largest. Write one table for the attack steps and one for the controls the attacker has to defeat, each with all five factors. At an or, assess always takes the easiest path."
+        },
+        "days": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "true adds up elapsed time as days instead of points, where combine says sum for time. Each key counts as the longest time it covers: ET0 1 day, ET1 7, ET2 30, ET3 180 and ET4 365. The total turns back into the first key that covers it, and the path gets the points of that key. Three steps of a week each are then ET2, about three weeks, and not 1 + 1 + 1 points. Leave it out to add up the points."
         },
         "levels": {
           "anyOf": [
@@ -284,6 +306,24 @@
           ],
           "description": "Turns total points back into an impact level, for a stage that is sum. The first band that matches from the top wins. Each band except the last gives the highest total it covers. The last band has none."
         },
+        "parties": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Stakeholders of your own, besides roaduser, oem and supplier, each a word of small letters with a name, such as fleet: Fleet operator. A damage scenario rates them under impact like the road user, and stakeholders can count them."
+        },
         "points": {
           "anyOf": [
             {
@@ -328,7 +368,7 @@
               "type": "null"
             }
           ],
-          "description": "Whose impact counts for the risk. A stakeholder a damage scenario does not rate is skipped."
+          "description": "Whose impact counts for the risk: roaduser, oem, supplier or one of parties. A stakeholder a damage scenario does not rate is skipped."
         }
       },
       "type": "object"
@@ -530,7 +570,7 @@
               "type": "null"
             }
           ],
-          "description": "How scalability (Single Vehicle, Limited Batch, Fleet-Wide) changes the risk. If you leave this section out, scalability is ignored and the risk comes straight from the matrix."
+          "description": "How scalability (Single Vehicle, Limited Batch, Fleet-Wide) raises the impact of a damage scenario for a path that reaches more vehicles. If you leave this section out, scalability is ignored and the risk comes straight from the matrix."
         }
       },
       "type": "object"
@@ -641,318 +681,24 @@
     },
     "scalabilityPolicy": {
       "additionalProperties": false,
-      "description": "How scalability changes the risk. If you leave this section out, scalability is ignored.",
+      "description": "How scalability raises the impact. If you leave this section out, scalability is ignored.",
       "properties": {
-        "cap": {
-          "anyOf": [
-            {
+        "shift": {
+          "additionalProperties": false,
+          "description": "How many impact levels (Negligible, Moderate, Major, Severe) the impact of a damage scenario goes up for a path that reaches a Limited Batch of vehicles, or the whole fleet (Fleet-Wide). Write both. The rating of a damage scenario is for one vehicle, so a path of one vehicle has no shift. Whole numbers from 0 to 3. The impact stops at Severe. If you leave the whole scalability section out, scalability is ignored.",
+          "properties": {
+            "Fleet-Wide": {
               "type": "integer"
             },
-            {
-              "type": "null"
+            "Limited Batch": {
+              "type": "integer"
             }
-          ],
-          "description": "Escalator: the risk value does not go above this. If you leave it out, it is the highest value in risk.matrix. The escalator never lowers a value."
-        },
-        "matrix": {
-          "anyOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "Fleet-Wide": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "Major": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "High": {
-                          "type": "integer"
-                        },
-                        "Low": {
-                          "type": "integer"
-                        },
-                        "Medium": {
-                          "type": "integer"
-                        },
-                        "Very Low": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "Moderate": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "High": {
-                          "type": "integer"
-                        },
-                        "Low": {
-                          "type": "integer"
-                        },
-                        "Medium": {
-                          "type": "integer"
-                        },
-                        "Very Low": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "Negligible": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "High": {
-                          "type": "integer"
-                        },
-                        "Low": {
-                          "type": "integer"
-                        },
-                        "Medium": {
-                          "type": "integer"
-                        },
-                        "Very Low": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "Severe": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "High": {
-                          "type": "integer"
-                        },
-                        "Low": {
-                          "type": "integer"
-                        },
-                        "Medium": {
-                          "type": "integer"
-                        },
-                        "Very Low": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
-                    }
-                  },
-                  "type": "object"
-                },
-                "Limited Batch": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "Major": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "High": {
-                          "type": "integer"
-                        },
-                        "Low": {
-                          "type": "integer"
-                        },
-                        "Medium": {
-                          "type": "integer"
-                        },
-                        "Very Low": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "Moderate": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "High": {
-                          "type": "integer"
-                        },
-                        "Low": {
-                          "type": "integer"
-                        },
-                        "Medium": {
-                          "type": "integer"
-                        },
-                        "Very Low": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "Negligible": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "High": {
-                          "type": "integer"
-                        },
-                        "Low": {
-                          "type": "integer"
-                        },
-                        "Medium": {
-                          "type": "integer"
-                        },
-                        "Very Low": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "Severe": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "High": {
-                          "type": "integer"
-                        },
-                        "Low": {
-                          "type": "integer"
-                        },
-                        "Medium": {
-                          "type": "integer"
-                        },
-                        "Very Low": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
-                    }
-                  },
-                  "type": "object"
-                },
-                "Single Vehicle": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "Major": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "High": {
-                          "type": "integer"
-                        },
-                        "Low": {
-                          "type": "integer"
-                        },
-                        "Medium": {
-                          "type": "integer"
-                        },
-                        "Very Low": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "Moderate": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "High": {
-                          "type": "integer"
-                        },
-                        "Low": {
-                          "type": "integer"
-                        },
-                        "Medium": {
-                          "type": "integer"
-                        },
-                        "Very Low": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "Negligible": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "High": {
-                          "type": "integer"
-                        },
-                        "Low": {
-                          "type": "integer"
-                        },
-                        "Medium": {
-                          "type": "integer"
-                        },
-                        "Very Low": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "Severe": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "High": {
-                          "type": "integer"
-                        },
-                        "Low": {
-                          "type": "integer"
-                        },
-                        "Medium": {
-                          "type": "integer"
-                        },
-                        "Very Low": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
-                    }
-                  },
-                  "type": "object"
-                }
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Matrix mode: a whole risk matrix for each scalability, used instead of risk.matrix. Write every combination."
-        },
-        "mode": {
-          "description": "ignored: scalability does not change the risk. escalator: the risk value from the matrix goes up for each scalability (see raise). matrix: there is a separate risk matrix for each scalability (see matrix).",
-          "enum": [
-            "ignored",
-            "escalator",
-            "matrix"
-          ],
-          "type": "string"
-        },
-        "of": {
-          "anyOf": [
-            {
-              "enum": [
-                "bottleneck",
-                "initial",
-                "broadest"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Which step of the path sets its scalability. bottleneck is the narrowest step and is the default. initial is the narrowest step that needs nothing before it. broadest is the widest step, which is the worst case."
-        },
-        "raise": {
-          "anyOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "Fleet-Wide": {
-                  "type": "integer"
-                },
-                "Limited Batch": {
-                  "type": "integer"
-                },
-                "Single Vehicle": {
-                  "type": "integer"
-                }
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Escalator: how much the risk value is raised for each scalability. Write every scalability."
+          },
+          "type": "object"
         }
       },
       "required": [
-        "mode"
+        "shift"
       ],
       "type": "object"
     }

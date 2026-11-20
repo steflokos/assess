@@ -26,6 +26,12 @@ func (b *builder) method() Section {
 		file = txt(b.ws.PolicyFile)
 	}
 	facts := []Fact{{"Policy file", file}}
+	if pol.Feasibility.Cap {
+		facts = append(facts, Fact{"Cap of the attack potential", txt("each factor of a path stops at the points of the highest key of its table")})
+	}
+	if pol.Feasibility.Days {
+		facts = append(facts, Fact{"Elapsed time in days", txt("elapsed time adds up as days (ET0 1, ET1 7, ET2 30, ET3 180, ET4 365), and the total turns back into the first key that covers it")})
+	}
 	if r := b.rep.Risk; r != nil {
 		facts = append(facts,
 			Fact{"Impact of a damage scenario", txt(fmt.Sprintf("the categories of one stakeholder combine by %s, the stakeholders by %s", r.ImpactAcross, r.ImpactBetween))},
@@ -38,7 +44,14 @@ func (b *builder) method() Section {
 		facts = append(facts, Fact{"Impact and scalability", open("the policy does not set them completely")})
 	}
 	if len(pol.Impact.Stakeholders) > 0 {
-		facts = append(facts, Fact{"Stakeholders counted", txt(strings.Join(strs(pol.Impact.Stakeholders), ", "))})
+		names := make([]string, len(pol.Impact.Stakeholders))
+		for i, s := range pol.Impact.Stakeholders {
+			names[i] = string(s)
+			if name := pol.Impact.Parties[string(s)]; name != "" {
+				names[i] += " (" + name + ")"
+			}
+		}
+		facts = append(facts, Fact{"Stakeholders counted", txt(strings.Join(names, ", "))})
 	}
 	if len(b.rep.Excluded) > 0 {
 		facts = append(facts, Fact{"Controls left out of the residual value", links(aControl, b.rep.Excluded)})
@@ -120,34 +133,18 @@ func (b *builder) impactPolicy() Section {
 func (b *builder) riskPolicy() Section {
 	pol := b.ws.Policy
 	s := Section{ID: "method-risk", Title: "Risk: matrix and scalability",
-		Lead: "The risk value is read from the matrix at the impact and the feasibility level. Scalability can raise it, or select a different matrix."}
-	if pol.Scalability.Mode == "matrix" {
-		for _, sc := range iso21434.ScalabilityValues() {
-			s.Blocks = append(s.Blocks, Block{Table: matrixTable("Risk matrix for "+sc, pol.Scalability.Matrix[iso21434.Scalability(sc)])})
-		}
-		return s
-	}
+		Lead: "The risk value is read from the matrix at the impact and the feasibility level. When scalability counts, the impact of a damage scenario is raised first for a path that reaches more than one vehicle."}
 	s.Blocks = append(s.Blocks, Block{Table: matrixTable("Risk matrix", pol.Risk.Matrix)})
-	if pol.Scalability.Mode == "escalator" {
-		t := &Table{Caption: "Escalator: how much scalability raises the value", Head: []string{"Scalability", "Raise"}}
+	if len(pol.Scalability.Shift) > 0 {
+		t := &Table{Caption: "Levels that scalability raises the impact by, up to the most severe level", Head: []string{"Scalability", "Levels"}}
 		for _, sc := range iso21434.ScalabilityValues() {
-			t.Rows = append(t.Rows, Row{Cells: []Cell{txt(sc), intPlain(pol.Scalability.Raise[iso21434.Scalability(sc)])}})
-		}
-		cap := open("")
-		if pol.Scalability.Cap != nil {
-			cap = txt(fmt.Sprint(*pol.Scalability.Cap))
-		} else if m := pol.Risk.Matrix; len(m) > 0 {
-			top := 0
-			for _, row := range m {
-				for _, v := range row {
-					if v != nil && *v > top {
-						top = *v
-					}
-				}
+			n := 0
+			if v := pol.Scalability.Shift[iso21434.Reach(sc)]; v != nil {
+				n = *v
 			}
-			cap = txt(fmt.Sprintf("%d (the highest value of the matrix)", top))
+			t.Rows = append(t.Rows, Row{Cells: []Cell{txt(sc), intPlain(&n)}})
 		}
-		s.Blocks = append(s.Blocks, Block{Table: t}, Block{Facts: []Fact{{"Cap", cap}}})
+		s.Blocks = append(s.Blocks, Block{Table: t})
 	}
 	return s
 }

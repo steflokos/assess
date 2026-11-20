@@ -17,14 +17,15 @@ import (
 
 const repoRoot = "../.."
 
-// readRepoFile reads a file of the repository, or skips the test when the repository is not here.
+// readRepoFile reads a file of the repository, or skips the test when the repository is not here. The text has LF line
+// endings, also when the checkout has CRLF.
 func readRepoFile(t *testing.T, name string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(repoRoot, name))
 	if err != nil {
 		t.Skip("the repository file is not here: ", err)
 	}
-	return string(data)
+	return string(lf(data))
 }
 
 // ---- the libraries -------------------------------------------------------------------------------------------------
@@ -49,12 +50,12 @@ func libraries(t *testing.T) []library {
 		dir := filepath.Join(repoRoot, "vendor", filepath.FromSlash(lib.path))
 		for _, name := range []string{"LICENSE", "LICENSE.txt", "LICENSE.md", "COPYING"} {
 			if data, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
-				lib.license = string(data)
+				lib.license = string(lf(data))
 				break
 			}
 		}
 		if data, err := os.ReadFile(filepath.Join(dir, "NOTICE")); err == nil {
-			lib.notice = string(data)
+			lib.notice = string(lf(data))
 		}
 		found = append(found, lib)
 	}

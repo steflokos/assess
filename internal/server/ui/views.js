@@ -2,13 +2,14 @@
 // The pages that are not the page of one record: the overview with the next step, the lists, the decisions, what is open, the
 // calculation, the report, the diagram, the iterations and the files.
 
-import { h, put, clear, plural, debounce, ask, toast, api, plainText, chip, tokenValue, short, firstSentence, upper } from './lib.js';
+import { h, put, clear, plural, debounce, ask, toast, api, plainText, chip, short, firstSentence, upper, when, mod } from './lib.js';
 import { icon, KIND_ICON } from './icons.js';
-import { S, rec, nameOf, kindName, kindsName, kindTitle, kindOfId, workflow } from './data.js';
+import { S, rec, nameOf, kindName, kindsName, kindTitle, kindOfId, workflow, recordAt } from './data.js';
 import { choice } from './form.js';
-import { hrefOf, diagnostics, diagnostic, said, diff, effects, conflicts, crumbs, empty, notFound } from './parts.js';
+import { hrefOf, diagnostics, diagnostic, said, diff, effects, conflicts, crumbs, empty, notFound, opened, OPEN_TITLES, noAdvice } from './parts.js';
 import { signIteration } from './sign.js';
 import { picture, show, opens, pathSwitch, fitSwitch } from './pictures.js';
+import { linkButton } from './editor.js';
 
 // ---- doing what a step of the path asks ---------------------------------------------------------------------------------------------
 export async function act(action, ui) {
@@ -16,7 +17,12 @@ export async function act(action, ui) {
   if (action.generate) {
     const env = await api('/api/generate?what=' + action.generate, { method: 'POST', body: {} });
     await ui.refresh();
-    toast((env.text || '').split('\n')[0] || (env.ok ? 'Done.' : (env.diagnostics[0] || {}).message || 'It did not work.'), env.ok ? 'ok' : 'err');
+    // what the command said, without the advice that is about the command line
+    const raw = (env.text || '').trim();
+    let said = noAdvice(raw).split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
+    const nothing = /^nothing/i.test(raw) || (env.result || {}).wrote === false; // the command wrote nothing: that is a warning, and not a success
+    if (action.generate === 'assets' && /already exists/.test(raw)) said = 'The assets are written already, so nothing was changed.';
+    toast(said || (env.ok ? 'Done.' : (env.diagnostics[0] || {}).message || 'It did not work.'), !env.ok ? 'err' : nothing ? 'warn' : 'ok');
     return;
   }
   if (action.finalize) await finalizeDialog(ui);
@@ -42,9 +48,30 @@ async function finalizeDialog(ui) {
   else await ask({ title: 'The iteration was not closed', noCancel: true, body: h('div', {}, said(env), diagnostics((env.diagnostics || []).slice(0, 10))) });
 }
 
+// errorsCard lists the errors of the project for a page that cannot do its work while there are any: what waits for them, the first
+// few errors with a link to where each one is, and a link to the overview for the rest.
+function errorsCard(errors, waits) {
+  return h('div', { class: 'card errors' }, h('h2', {}, icon('alert', 18), ' ' + plural(errors.length, 'error') + ' to fix first'),
+    h('p', { class: 'muted', text: waits + ' Fix the errors in the files: each one says where it is. The page follows within a few seconds.' }),
+    diagnostics(errors.slice(0, 5)),
+    errors.length > 5 ? h('p', { class: 'muted small' }, '… and ' + (errors.length - 5) + ' more on the ', h('a', { href: '#/', text: 'overview' }), '.') : null);
+}
+
+// errorHref is where the first error can be fixed: the page of the record it is in, or the files page for a plain file.
+function errorHref(d) {
+  const at = d && d.file ? recordAt(d.file, d.line || 1) : null;
+  if (at) return hrefOf('kind', at.kind, at.id);
+  return d && ['assess.yaml', 'project.yaml', 'policy.yaml'].includes(d.file) ? '#/files' : '';
+}
+
 // ---- the overview ---------------------------------------------------------------------------------------------------------------------
 function actionButton(a, ui) {
-  return h('button', { class: 'btn ' + (a.primary ? 'primary' : ''), type: 'button', onclick: (e) => { e.currentTarget.disabled = true; act(a, ui).finally(() => { e.currentTarget.disabled = false; }); } }, a.label);
+  const b = h('button', { class: 'btn ' + (a.primary ? 'primary' : ''), type: 'button', onclick: () => {
+    b.disabled = true;
+    b.textContent = a.go ? a.label : 'Working…';
+    act(a, ui).finally(() => { b.disabled = false; b.textContent = a.label; });
+  } }, a.label);
+  return b;
 }
 
 export function overview(ui) {
@@ -63,7 +90,12 @@ export function overview(ui) {
   }
 
   const left = h('div', { class: 'stack' });
-  if (next) {
+  if (errors.length) { // the errors come first: what they touch is not calculated, and a report waits for them
+    const href = errorHref(errors[0]);
+    left.append(h('div', { class: 'card next' }, h('div', { class: 'label', text: 'Next step' }), h('h2', { text: 'Fix ' + plural(errors.length, 'error') }),
+      h('p', { class: 'muted', text: 'A threat scenario that uses a record with an error is not calculated, and the report waits for the project to have none. Each error above says where it is.' }),
+      href ? h('div', { class: 'row' }, h('a', { class: 'btn primary', href }, 'Open the first one')) : null));
+  } else if (next) {
     left.append(h('div', { class: 'card next' }, h('div', { class: 'label', text: 'Next step, ' + next.n + ' of ' + path.length }),
       h('h2', { text: next.title }), h('p', { class: 'muted', text: next.text }),
       next.action ? h('div', { class: 'row' }, actionButton(Object.assign({}, next.action, { primary: true }), ui)) : h('p', { class: 'muted small', text: 'Finish the steps before it first.' })));
@@ -88,12 +120,13 @@ export function overview(ui) {
   }
   const open = S.open.length;
   right.append(h('div', { class: 'card' }, h('h2', { text: 'What needs you' }),
-    open ? h('p', {}, h('strong', { text: plural(open, 'item') }), ' open. ', h('a', { href: '#/open', text: 'See them' })) : h('p', { class: 'muted', text: results ? 'Nothing is open.' : 'Nothing yet.' }),
+    open ? h('p', {}, h('strong', { text: plural(open, 'item') }), ' open. ', h('a', { href: '#/open', text: 'See them' }))
+      : h('p', { class: 'muted', text: results ? 'Nothing is open.' : errors.length ? 'The errors come first. What is open is worked out once there are none.' : 'Nothing yet.' }),
     S.diag.filter((d) => d.severity !== 'error').length ? h('p', { class: 'muted small', text: plural(S.diag.filter((d) => d.severity !== 'error').length, 'warning') + ' in the files.' }) : null));
   const its = exp.iterations || [];
   if (its.length) {
     const last = its[its.length - 1];
-    right.append(h('div', { class: 'card' }, h('h2', { text: 'Last iteration' }), h('p', {}, h('strong', { text: 'Number ' + last.number }), h('span', { class: 'muted', text: ', closed ' + last.date })),
+    right.append(h('div', { class: 'card' }, h('h2', { text: 'Last iteration' }), h('p', {}, h('strong', { text: 'Number ' + last.number }), h('span', { class: 'muted', text: ', closed ' + when(last.date) })),
       h('a', { href: '#/iterations', text: 'See the iterations' })));
   }
   const facts = h('dl', { class: 'facts' });
@@ -128,6 +161,28 @@ function details(kind, r) {
 // the name of the record that a record is written inside
 const parentName = (kind, r) => { const k = r.parent && kindOfId(r.parent, (S.kinds[kind] || {}).parents); return k ? nameOf(k, r.parent) : r.parent || ''; };
 
+// sortable makes the heads of a table that sort it. A head is [key, text] or [key, text, -1]: a head with a key is a button, and -1
+// says that it sorts from the highest first, as a risk value is wanted. state keeps the key and the direction, and draw is called after
+// a click. order sorts a list by the key of the moment, with value(row, key) as the thing to compare, and mark shows the direction.
+function sortable(heads, state, draw) {
+  const th = heads.map(([key, text, first]) => h('th', { 'aria-sort': 'none' }, key ? h('button', { type: 'button', class: 'sort', onclick: () => {
+    state.dir = state.sort === key ? -state.dir : first || 1;
+    state.sort = key;
+    draw();
+  } }, text, h('span', { class: 'arrow' })) : text));
+  const mark = () => th.forEach((el, i) => { const key = heads[i][0]; el.setAttribute('aria-sort', key && key === state.sort ? (state.dir > 0 ? 'ascending' : 'descending') : 'none'); });
+  const order = (list, value) => {
+    mark();
+    if (!state.sort) return list;
+    return [...list].sort((a, b) => { const x = value(a, state.sort), y = value(b, state.sort); return (x < y ? -1 : x > y ? 1 : 0) * state.dir; });
+  };
+  return { th, order };
+}
+
+// a value that is not there sorts below every number
+const num = (v) => (typeof v === 'number' ? v : -1);
+const LEVEL_RANK = { 'Very Low': 1, Low: 2, Medium: 3, High: 4 };
+
 const sortValue = (kind, r, key) => {
   const a = r.attributes || {};
   if (key === 'name') return (a.name || r.id).toLowerCase();
@@ -145,12 +200,8 @@ export function list(kind, ui) {
   const count = h('span', { class: 'muted small' });
   const filter = h('input', { class: 'filter', type: 'search', placeholder: 'Filter by name or id', 'aria-label': 'Filter the list', oninput: () => { state.q = filter.value.trim().toLowerCase(); draw(); } });
   const nested = rows.some((r) => r.parent);
-  const heads = [['name', 'Name'], [kind === 'risk' || kind === 'threat' ? 'risk' : '', 'Details'], ...(nested ? [['inside', 'Inside']] : [])];
-  const th = heads.map(([key, text]) => h('th', { 'aria-sort': 'none' }, key ? h('button', { type: 'button', class: 'sort', onclick: () => {
-    state.dir = state.sort === key ? -state.dir : 1;
-    state.sort = key;
-    draw();
-  } }, text, h('span', { class: 'arrow' })) : text));
+  const heads = [['name', 'Name'], [kind === 'risk' || kind === 'threat' ? 'risk' : '', kind === 'risk' || kind === 'threat' ? 'Risk, before → with controls' : 'Details', -1], ...(nested ? [['inside', 'Inside']] : [])];
+  const { th, order } = sortable(heads, state, () => draw());
 
   const draw = () => {
     clear(body);
@@ -160,8 +211,7 @@ export function list(kind, ui) {
       if (state.only === 'undecided' && (r.attributes || {}).treatment) return false;
       return true;
     });
-    if (state.sort) list = [...list].sort((a, b) => { const x = sortValue(kind, a, state.sort), y = sortValue(kind, b, state.sort); return (x < y ? -1 : x > y ? 1 : 0) * state.dir; });
-    th.forEach((el, i) => { const key = heads[i][0]; el.setAttribute('aria-sort', key && key === state.sort ? (state.dir > 0 ? 'ascending' : 'descending') : 'none'); });
+    list = order(list, (r, key) => sortValue(kind, r, key));
     for (const r of list) {
       const name = (r.attributes || {}).name || r.id;
       body.append(h('tr', { class: 'row-link', onclick: (e) => { if (!e.target.closest('a')) ui.go('kind', kind, r.id); } },
@@ -178,7 +228,7 @@ export function list(kind, ui) {
     h('div', { class: 'phead' }, h('div', { class: 'grow' }, h('h1', { text: kindTitle(kind) }), h('p', { class: 'muted', text: info.doc })),
       h('a', { class: 'btn primary', href: hrefOf('new', kind) }, icon('plus', 15), 'New ' + info.name)));
   if (!rows.length) {
-    page.append(h('div', { class: 'card' }, empty(KIND_ICON[kind] || 'circle', 'No ' + kindsName(kind) + ' yet', 'Add the first one. ' + firstSentence(info.doc), { label: 'New ' + info.name, href: hrefOf('new', kind) })));
+    page.append(h('div', { class: 'card' }, empty(KIND_ICON[kind] || 'circle', 'No ' + kindsName(kind) + ' yet', firstSentence(info.doc) + ' Add the first one.', { label: 'New ' + info.name, href: hrefOf('new', kind) })));
     return page;
   }
   const tools = h('div', { class: 'row', style: 'margin-bottom: 12px' }, filter, count);
@@ -200,14 +250,20 @@ export function decisions(ui) {
   const page = h('div', { class: 'page wide' }, crumbs({ text: 'Risks', href: hrefOf('kind', 'risk') }, { text: 'Decisions' }));
   page.append(h('div', { class: 'phead' }, h('div', { class: 'grow' }, h('h1', { text: 'Decisions' }),
     h('p', { class: 'muted', text: 'What you do about each risk: avoid it, reduce it, share it or accept it. Changes are checked together and saved together.' }))));
+  const errors = S.diag.filter((d) => d.severity === 'error');
+  if (errors.length) page.append(errorsCard(errors, 'A decision is saved as long as it adds no error, and the risks of the threat scenarios that use a record with an error are not calculated.'));
   if (!risks.length) {
     page.append(h('div', { class: 'card' }, empty('scale', 'No risks yet', 'assess writes a risk for each threat scenario once it can be calculated.', S.exp.results && S.threats.size ? { label: 'Write the risks', run: () => act({ generate: 'risks' }, ui) } : null)));
     return page;
   }
 
   const pending = new Map(); // risk id to what changed
-  const state = { only: risks.some((r) => !(r.attributes || {}).treatment) ? 'undecided' : '', q: '' };
+  const state = { only: risks.some((r) => !(r.attributes || {}).treatment) ? 'undecided' : '', q: '', type: '', sort: '', dir: 1 };
   const body = h('tbody');
+  // the treatment as it is on the page: the one that is chosen and not saved yet, or the one in the file
+  const treatmentOf = (r) => { const c = pending.get(r.id) || {}; return c.treatment !== undefined ? c.treatment || '' : (r.attributes || {}).treatment || ''; };
+  const { th, order } = sortable([['name', 'Risk'], ['value', 'Value', -1], ['treatment', 'Treatment']], state, () => draw());
+  const value = (r, key) => { const a = r.attributes || {}; return key === 'name' ? (a.name || r.id).toLowerCase() : key === 'value' ? (num(a.base) + 1) * 10 + num(a.residual) + 1 : treatmentOf(r); };
   const status = h('div', { 'aria-live': 'polite' });
   const save = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Save');
   let seq = 0;
@@ -240,7 +296,7 @@ export function decisions(ui) {
     save.disabled = false;
   };
   const checkLater = debounce(check, 350);
-  const touch = () => { ui.setDirty(pending.size > 0); clear(status); if (pending.size) status.append(h('p', { class: 'muted small', text: 'Checking…' })); save.disabled = true; checkLater(); };
+  const touch = () => { ui.setDirty(pending.size > 0); clear(status); if (pending.size) status.append(h('p', { class: 'muted small', text: 'Checking…' })); save.disabled = true; recount(); checkLater(); };
   const set = (r, key, value) => {
     const a = r.attributes || {};
     const c = pending.get(r.id) || {};
@@ -251,12 +307,13 @@ export function decisions(ui) {
 
   const draw = () => {
     clear(body);
-    const shown = risks.filter((r) => {
+    const shown = order(risks.filter((r) => {
       const a = r.attributes || {};
       const name = (a.name || '').toLowerCase();
       if (state.q && !(name.includes(state.q) || r.id.toLowerCase().includes(state.q))) return false;
-      return state.only !== 'undecided' || !a.treatment;
-    });
+      if (state.type && a.type !== state.type) return false;
+      return state.only !== 'undecided' || !treatmentOf(r);
+    }), value);
     for (const r of shown) {
       const a = r.attributes || {};
       const t = S.threats.get(r.id);
@@ -265,16 +322,18 @@ export function decisions(ui) {
       why.value = (pending.get(r.id) || {}).rationale !== undefined ? (pending.get(r.id) || {}).rationale || '' : a.rationale || '';
       const wrap = h('div', { hidden: true }, why);
       body.append(h('tr', {},
-        h('td', {}, h('a', { class: 'nm', href: hrefOf('kind', 'risk', r.id), text: a.name || r.id }), h('div', { class: 'faint small mono', text: r.id })),
+        h('td', {}, h('a', { class: 'nm', href: hrefOf('kind', 'risk', r.id), text: a.name || r.id }), h('div', { class: 'faint small mono', text: r.id }), linkButton('risk', r)),
         h('td', {}, h('span', { class: 'row tight' }, chip(a.base, 'Before the controls'), h('span', { class: 'faint', text: '→' }), chip(a.residual, 'With the controls'), a.type ? h('span', { class: 'tag', text: a.type }) : null)),
         h('td', {}, treat.node, h('button', { type: 'button', class: 'linkish', title: why.value, onclick: () => { wrap.hidden = !wrap.hidden; if (!wrap.hidden) why.focus(); } }, why.value ? 'Show the reason' : 'Add a reason'), wrap)));
     }
     if (!shown.length) body.append(h('tr', {}, h('td', { colspan: 3, class: 'muted center', text: state.only === 'undecided' ? 'Every risk has a decision.' : 'Nothing matches.' })));
   };
+  const undecided = () => risks.filter((r) => !treatmentOf(r)).length;
+  const seg = choice({ values: ['', 'undecided'], text: (v) => (v ? 'Undecided (' + undecided() + ')' : 'All (' + risks.length + ')'), label: 'Which risks', value: state.only, required: true, onChange: () => { state.only = seg.get(); draw(); } });
+  // the count follows the choices on the page, before they are saved. The row of a risk that was just decided stays until the list is drawn again.
+  const recount = () => { const b = seg.node.querySelectorAll('button')[1]; if (b) b.textContent = 'Undecided (' + undecided() + ')'; };
+  const type = choice({ values: ['', 'Goal', 'Claim'], text: (v) => (v ? v + 's' : 'All types'), label: 'Which type of risk', value: '', required: true, onChange: () => { state.type = type.get(); draw(); } });
   draw();
-
-  const undecided = risks.filter((r) => !(r.attributes || {}).treatment).length;
-  const seg = choice({ values: ['', 'undecided'], text: (v) => (v ? 'Undecided (' + undecided + ')' : 'All (' + risks.length + ')'), label: 'Which risks', value: state.only, required: true, onChange: () => { state.only = seg.get(); draw(); } });
   const filter = h('input', { class: 'filter', type: 'search', placeholder: 'Filter by name or id', 'aria-label': 'Filter the risks', oninput: () => { state.q = filter.value.trim().toLowerCase(); draw(); } });
 
   save.addEventListener('click', async () => {
@@ -287,47 +346,44 @@ export function decisions(ui) {
     const back = list.map((c) => ({ op: 'put', kind: 'risk', id: c.id, attributes: c.was, was: c.attributes }));
     pending.clear();
     ui.setDirty(false);
-    await ui.refresh();
+    const news = await ui.refresh();
     toast('Saved ' + plural(list.length, 'decision') + '.', 'ok', { label: 'Undo', run: async () => {
       const undone = await api('/api/apply', { method: 'POST', body: { apiVersion: S.apiVersion, changes: back } });
       await ui.refresh();
       toast(undone.ok ? 'Undone.' : ((undone.result || {}).conflicts || []).length ? 'Someone changed it since. It was not undone.' : 'That could not be undone.', undone.ok ? 'ok' : 'err');
     } });
+    opened(news);
   });
   // Ctrl S saves the decisions, for as long as this page is on the screen.
   const keySave = () => save.click();
   window.addEventListener('assess:save', keySave);
   window.addEventListener('assess:leave', () => window.removeEventListener('assess:save', keySave), { once: true });
 
-  page.append(h('div', { class: 'row', style: 'margin-bottom: 12px' }, filter, seg.node),
-    h('div', { class: 'card flush scroll' }, h('table', { class: 't decide' }, h('thead', {}, h('tr', {}, ['Risk', 'Value', 'Treatment'].map((t) => h('th', { text: t })))), body)),
-    h('div', { class: 'sticky' }, status, h('div', { class: 'row' }, save, h('span', { class: 'faint small', text: 'Ctrl S' }))));
+  page.append(h('div', { class: 'row', style: 'margin-bottom: 12px' }, filter, seg.node, type.node),
+    h('div', { class: 'card flush scroll' }, h('table', { class: 't decide' }, h('thead', {}, h('tr', {}, th)), body)),
+    h('div', { class: 'sticky' }, status, h('div', { class: 'row' }, save, h('span', { class: 'faint small', text: mod + ' S' }))));
   return page;
 }
 
 // ---- what is open --------------------------------------------------------------------------------------------------------------------------
-const OPEN_TITLES = {
-  'no-item': 'No item yet', 'policy-gap': 'The policy lacks values', 'not-calculated': 'Cannot be calculated', 'risk-not-calculated': 'Risk cannot be calculated',
-  'damage-uncaused': 'No threat scenario causes it', 'no-risks': 'No risks yet', 'risk-missing': 'Risk missing', 'risk-stale': 'Risk out of date',
-  'no-treatment': 'Needs a decision', 'rule-finding': 'Found by a rule', 'rule-not-checked': 'A rule could not be checked',
-};
 
 export function openItems(ui) {
   const items = S.open;
   const page = h('div', { class: 'page' }, crumbs({ text: 'Open items' }), h('div', { class: 'phead' }, h('div', { class: 'grow' }, h('h1', { text: 'Open items' }),
     h('p', { class: 'muted', text: 'What is not calculated, what has no decision yet and what the rules found. It is the same list as in the report.' }))));
-  if (!S.exp.results) page.append(h('div', { class: 'alert warn', text: 'The project has errors, so the list is not there yet. See the findings in the overview.' }));
+  const errors = S.diag.filter((d) => d.severity === 'error');
+  if (!S.exp.results) page.append(errors.length ? errorsCard(errors, 'The list is worked out once the project has no errors.') : h('div', { class: 'alert warn', text: 'The list is not there yet.' }));
   else if (!items.length) page.append(h('div', { class: 'card' }, empty('checkCircle', 'Nothing is open', 'Every threat scenario is calculated and every risk has its decision.')));
   else page.append(h('div', { class: 'card flush scroll' }, h('table', { class: 't' }, h('thead', {}, h('tr', {}, ['What', 'Where', 'Details'].map((t) => h('th', { text: t })))),
     h('tbody', {}, items.map((it) => h('tr', {},
       h('td', {}, h('span', { class: 'tag info', text: OPEN_TITLES[it.code] || it.code })),
       h('td', {}, it.kind && it.id && rec(it.kind, it.id) ? h('a', { class: 'nm', href: hrefOf('kind', it.kind, it.id), text: nameOf(it.kind, it.id) }) : h('span', { class: 'mono small', text: it.where || '' })),
       h('td', { class: 'muted', text: it.text })))))));
-  const write = (label, what, text) => h('div', { class: 'card' }, h('h3', { text: label }), h('p', { class: 'muted small', text }), actionButton({ label, generate: what }, ui));
+  const write = (title, what, text) => h('div', { class: 'card' }, h('h3', { text: title }), h('p', { class: 'muted small', text }), actionButton({ label: 'Write ' + title.toLowerCase(), generate: what }, ui));
   page.append(h('h2', { class: 'sect', text: 'Let assess write records' }), h('div', { class: 'grid3' },
-    write('Write assets', 'assets', 'An asset for every element of the architecture, with all five properties. It is written once.'),
-    write('Write threat scenarios', 'threats', 'One for each asset property that has none. What exists stays as it is.'),
-    write('Write risks', 'risks', 'The risk of each threat scenario, with its two values. Your decisions stay.')));
+    write('Assets', 'assets', 'An asset for every element of the architecture, with all five properties. It is written once.'),
+    write('Threat scenarios', 'threats', 'One for each asset property that has none. What exists stays as it is.'),
+    write('Risks', 'risks', 'The risk of each threat scenario, with its two values. Your decisions stay.')));
   return page;
 }
 
@@ -336,17 +392,47 @@ export function calc() {
   const r = S.exp.results;
   const page = h('div', { class: 'page' }, crumbs({ text: 'Calculation' }), h('div', { class: 'phead' }, h('div', { class: 'grow' }, h('h1', { text: 'Calculation' }),
     h('p', { class: 'muted', text: 'The risk of each threat scenario, before the controls and with them. Open one to see how each number came out.' }))));
-  if (!r) { page.append(h('div', { class: 'alert warn', text: 'The project has errors, so nothing is calculated yet.' })); return page; }
+  if (!r) {
+    const errors = S.diag.filter((d) => d.severity === 'error');
+    page.append(errors.length ? errorsCard(errors, 'Nothing is calculated while the project has errors.') : h('div', { class: 'alert warn', text: 'Nothing is calculated yet.' }));
+    return page;
+  }
+  const errs = S.diag.filter((d) => d.severity === 'error');
+  if (errs.length) page.append(errorsCard(errs, 'The threat scenarios that use a record with an error are not calculated. The others are.'));
   page.append(h('div', { class: 'card' }, h('div', { class: 'row' }, h('strong', { text: 'The item' }), chip(r.item.base, 'Before the controls'), h('span', { class: 'muted', text: 'before, decided by' }),
-    r.item.baseBy ? h('a', { href: hrefOf('kind', 'damage', r.item.baseBy), class: 'cp link', text: nameOf('damage', r.item.baseBy) || r.item.baseBy }) : null,
+    r.item.baseBy ? h('a', { href: hrefOf('kind', 'threat', r.item.baseBy), class: 'cp link', text: nameOf('threat', r.item.baseBy) || r.item.baseBy }) : null,
     chip(r.item.residual, 'With the controls'), h('span', { class: 'muted', text: 'with the controls' }))));
-  page.append(h('div', { class: 'card flush scroll' }, h('table', { class: 't' },
-    h('thead', {}, h('tr', {}, ['Threat scenario', 'Before', 'With controls', 'Type', 'Feasibility'].map((t) => h('th', { text: t })))),
-    h('tbody', {}, r.threats.map((t) => h('tr', {},
-      h('td', {}, h('a', { class: 'nm', href: hrefOf('calc', t.threat), text: t.name || t.threat }), h('div', { class: 'faint small mono', text: t.threat })),
-      h('td', {}, chip(t.risk && t.risk.base, 'Before the controls')), h('td', {}, chip(t.risk && t.risk.residual, 'With the controls')),
-      h('td', { text: (t.risk && t.risk.type) || '' }),
-      h('td', { class: 'small', text: (t.base && t.base.level ? t.base.level : '–') + ' → ' + (t.residual && t.residual.level ? t.residual.level : '–') })))))));
+  // The table sorts by any column, the risk values from the highest first, and filters by a word and by the type of the risk.
+  const state = { sort: '', dir: 1, q: '', type: '' };
+  const body = h('tbody');
+  const count = h('span', { class: 'muted small' });
+  const { th, order } = sortable([['name', 'Threat scenario'], ['base', 'Before', -1], ['residual', 'With controls', -1], ['type', 'Type'], ['feasibility', 'Feasibility', -1]], state, () => draw());
+  const risk = (t, which) => num(t.risk && t.risk[which]) + 1;
+  const level = (t, which) => LEVEL_RANK[t[which] && t[which].level] || 0;
+  const value = (t, key) => key === 'name' ? (t.name || t.threat).toLowerCase()
+    : key === 'base' ? risk(t, 'base') * 10 + risk(t, 'residual') // a tie goes to the higher value with the controls
+      : key === 'residual' ? risk(t, 'residual') * 10 + risk(t, 'base')
+        : key === 'type' ? (t.risk && t.risk.type) || ''
+          : level(t, 'base') * 10 + level(t, 'residual');
+  const draw = () => {
+    clear(body);
+    const list = order(r.threats.filter((t) => (!state.q || (t.name || '').toLowerCase().includes(state.q) || t.threat.toLowerCase().includes(state.q)) &&
+      (!state.type || (t.risk && t.risk.type) === state.type)), value);
+    for (const t of list) {
+      body.append(h('tr', {},
+        h('td', {}, h('a', { class: 'nm', href: hrefOf('calc', t.threat), text: t.name || t.threat }), h('div', { class: 'faint small mono', text: t.threat })),
+        h('td', {}, chip(t.risk && t.risk.base, 'Before the controls')), h('td', {}, chip(t.risk && t.risk.residual, 'With the controls')),
+        h('td', { text: (t.risk && t.risk.type) || '' }),
+        h('td', { class: 'small', text: (t.base && t.base.level ? t.base.level : '–') + ' → ' + (t.residual && t.residual.level ? t.residual.level : '–') })));
+    }
+    if (!list.length) body.append(h('tr', {}, h('td', { colspan: 5, class: 'muted center', text: 'Nothing matches.' })));
+    count.textContent = list.length === r.threats.length ? plural(list.length, 'threat scenario') : list.length + ' of ' + plural(r.threats.length, 'threat scenario');
+  };
+  draw();
+  const filter = h('input', { class: 'filter', type: 'search', placeholder: 'Filter by name or id', 'aria-label': 'Filter the threat scenarios', oninput: () => { state.q = filter.value.trim().toLowerCase(); draw(); } });
+  const type = choice({ values: ['', 'Goal', 'Claim'], text: (v) => (v ? v + 's' : 'All types'), label: 'Which type of risk', value: '', required: true, onChange: () => { state.type = type.get(); draw(); } });
+  page.append(h('div', { class: 'row', style: 'margin-bottom: 12px' }, filter, type.node, count),
+    h('div', { class: 'card flush scroll' }, h('table', { class: 't' }, h('thead', {}, h('tr', {}, th)), body)));
   return page;
 }
 
@@ -362,14 +448,22 @@ export function explain(id) {
 // the report cannot read anything that this page keeps. A sandbox attribute would do the same, but a browser may refuse to load a
 // sandboxed frame from the local computer.
 const otherHost = () => (location.hostname === 'localhost' ? '127.0.0.1' : 'localhost');
-const reportURL = (more) => location.protocol + '//' + otherHost() + ':' + location.port + '/report?t=' + encodeURIComponent(tokenValue()) + (more || '');
+// A content policy cannot name [::1], so at that address the report is not framed, and opens in its own tab on the same name.
+const framed = () => location.hostname !== '[::1]';
+const reportURL = (more) => location.protocol + '//' + (framed() ? otherHost() : location.hostname) + ':' + location.port + '/report?t=' + encodeURIComponent(S.view) + (more || '');
 
 export function reportView() {
+  if (!framed()) {
+    return h('div', { class: 'page' }, crumbs({ text: 'Report' }), h('div', { class: 'card' }, empty('page', 'The report opens in its own tab',
+      'This address, [::1], cannot show the report inside the page. Use http://127.0.0.1 or http://localhost to see it here.', { label: 'Open the report', run: () => window.open(reportURL(), '_blank', 'noopener') })));
+  }
   const frame = h('iframe', { class: 'frame', title: 'The report', src: reportURL('&v=' + Date.now()) });
+  const building = h('p', { class: 'muted', role: 'status', text: 'Building the report…' });
+  frame.addEventListener('load', () => building.remove());
   return h('div', { class: 'page wide' }, crumbs({ text: 'Report' }), h('div', { class: 'phead' }, h('div', { class: 'grow' }, h('h1', { text: 'Report' }),
     h('p', { class: 'muted', text: 'The same page that assess report writes. It is built from the files when you open it.' })),
-    h('button', { class: 'btn', type: 'button', onclick: () => { frame.src = reportURL('&v=' + Date.now()); } }, 'Build again'),
-    h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: reportURL() }, icon('external', 15), 'Open in a new tab')), frame);
+    h('button', { class: 'btn', type: 'button', onclick: () => { frame.before(building); frame.src = reportURL('&v=' + Date.now()); } }, 'Build again'),
+    h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: reportURL() }, icon('external', 15), 'Open in a new tab')), building, frame);
 }
 
 // The diagram page shows one picture at a time. The map of the architecture is the start: the parts only. The reader picks the flow of
@@ -420,7 +514,7 @@ export function diagramView(b, c, ui) {
   const open = (kind, rid, label) => (rec(kind, rid) ? h('a', { class: 'btn small', href: hrefOf('kind', kind, rid) }, label) : null);
   (async () => {
     if (mode === 'all') {
-      clear(frame).append(h('img', { alt: 'Every channel of the architecture in one picture', src: '/diagram.svg?t=' + encodeURIComponent(tokenValue()) + '&v=' + Date.now() }));
+      clear(frame).append(h('img', { alt: 'Every channel of the architecture in one picture', src: '/diagram.svg?t=' + encodeURIComponent(S.view) + '&v=' + Date.now() }));
       return;
     }
     if (mode === 'threat') {
@@ -486,31 +580,36 @@ export function diagramView(b, c, ui) {
 
 async function signDialog(it, ui) {
   const prefix = ((S.desc || {}).signing || {}).messagePrefix;
-  const file = h('input', { type: 'file', accept: '.pem,.key,.txt', 'aria-label': 'Your private key' });
-  const by = h('input', { type: 'text', 'aria-label': 'Your name', value: (it.by || [])[0] || ((S.exp.project || {}).assessors || [])[0] || '' });
-  const out = h('div', {});
-  const body = h('div', {},
-    h('p', { class: 'muted', text: 'The page makes the signature here, in your browser, with the key that you choose. The key is not sent to the server and it is not kept. The server gets only the signature and the public key, and assess checks them against the iteration.' }),
-    h('div', { class: 'field' }, h('div', { class: 'flabel' }, h('label', { text: 'Your private key' })), file,
-      h('p', { class: 'doc', text: 'An ed25519 key in PKCS#8 form without a passphrase, as openssl genpkey -algorithm ed25519 writes it.' })),
-    h('div', { class: 'field' }, h('div', { class: 'flabel' }, h('label', { text: 'Your name' })), by), out);
-  const dlg = await ask({ title: 'Sign iteration ' + it.number, body, ok: 'Sign' });
-  if (!dlg) return;
-  const fail = (msg) => ask({ title: 'The iteration was not signed', noCancel: true, body: h('div', { class: 'alert err', text: msg }) });
-  if (!file.files.length) { await fail('Choose the file of your private key first.'); return; }
+  let name = (it.by || [])[0] || ((S.exp.project || {}).assessors || [])[0] || '';
+  let problem = '';
   let made;
-  try {
-    made = await signIteration(await file.files[0].text(), prefix, it.hash);
-  } catch (e) {
-    await fail(e.message);
-    return;
-  } finally {
-    file.value = '';
+  // The dialog opens again with the problem in it, so that a wrong file is said where the person is looking.
+  for (;;) {
+    const file = h('input', { type: 'file', 'aria-label': 'Your private key' });
+    const by = h('input', { type: 'text', 'aria-label': 'Your name', value: name });
+    const body = h('div', {},
+      problem ? h('div', { class: 'alert err', text: problem }) : null,
+      h('p', { class: 'muted', text: 'The page makes the signature here, in your browser, with the key that you choose. The key is not sent to the server and it is not kept. The server gets only the signature and the public key, and assess checks them against the iteration.' }),
+      h('div', { class: 'field' }, h('div', { class: 'flabel' }, h('label', { text: 'Your private key' })), file,
+        h('p', { class: 'doc', text: 'An ed25519 key in PKCS#8 form without a passphrase. OpenSSL 3 makes one with openssl genpkey -algorithm ed25519. The openssl that comes with macOS may not know that algorithm.' })),
+      h('div', { class: 'field' }, h('div', { class: 'flabel' }, h('label', { text: 'Your name' })), by));
+    if (!(await ask({ title: 'Sign iteration ' + it.number, body, ok: 'Sign' }))) return;
+    name = by.value;
+    if (!file.files.length) { problem = 'Choose the file of your private key first.'; continue; }
+    try {
+      made = await signIteration(await file.files[0].text(), prefix, it.hash);
+    } catch (e) {
+      problem = e.message;
+      continue;
+    } finally {
+      file.value = '';
+    }
+    break;
   }
-  const env = await api('/api/sign', { method: 'POST', body: { iteration: it.number, by: by.value.trim(), public: made.public, signature: made.signature } });
+  const env = await api('/api/sign', { method: 'POST', body: { iteration: it.number, by: name.trim(), public: made.public, signature: made.signature } });
   await ui.refresh();
   if (env.ok) toast('Signed iteration ' + it.number + '.');
-  else await fail((env.diagnostics[0] || {}).message || 'The signature was not accepted.');
+  else await ask({ title: 'The iteration was not signed', noCancel: true, body: h('div', { class: 'alert err', text: (env.diagnostics[0] || {}).message || 'The signature was not accepted.' }) });
 }
 
 export function iterations(ui) {
@@ -519,15 +618,18 @@ export function iterations(ui) {
   const check = h('button', { class: 'btn', type: 'button', onclick: async () => {
     const env = await api('/api/verify');
     clear(out);
-    put(out, h('div', { class: 'alert ' + (env.ok ? 'ok' : 'err'), text: env.ok ? 'The chain is intact.' : 'The chain is not intact.' }), said(env), diagnostics((env.diagnostics || []).slice(0, 20)));
+    const unchecked = (env.result || {}).unchecked || 0;
+    const verdict = !env.ok ? 'Something was changed after an iteration was closed.'
+      : 'No iteration was changed after it was closed.' + (unchecked ? ' ' + plural(unchecked, 'signature') + (unchecked === 1 ? ' was' : ' were') + ' not checked, because assess.yaml names no public keys.' : '');
+    put(out, h('div', { class: 'alert ' + (env.ok ? (unchecked ? 'info' : 'ok') : 'err'), text: verdict }), said(env), diagnostics((env.diagnostics || []).slice(0, 20)));
   } }, 'Check the chain');
   const page = h('div', { class: 'page' }, crumbs({ text: 'Iterations' }), h('div', { class: 'phead' }, h('div', { class: 'grow' }, h('h1', { text: 'Iterations' }),
     h('p', { class: 'muted', text: 'Each closed iteration holds the treatment decisions of one round. They are linked by hashes, so a later change to one is found. A signature says who stands behind a round.' })), check), out);
   if (!its.length) page.append(h('div', { class: 'card' }, empty('clock', 'No iteration is closed yet', 'Close one when every risk has its decision.')));
   else page.append(h('div', { class: 'card flush scroll' }, h('table', { class: 't' },
     h('thead', {}, h('tr', {}, ['No.', 'Date', 'By', 'Note', 'Decisions', 'Hash', 'Signed by', ''].map((t) => h('th', { text: t })))),
-    h('tbody', {}, its.map((i) => h('tr', {}, h('td', { class: 'num', text: i.number }), h('td', { class: 'small', text: i.date }), h('td', { text: (i.by || []).join(', ') }),
-      h('td', { text: i.note || '' }), h('td', { class: 'num', text: (i.decisions || []).length }), h('td', { class: 'mono small', text: short(i.hash) }),
+    h('tbody', {}, its.map((i) => h('tr', {}, h('td', { class: 'tnum', text: i.number }), h('td', { class: 'small', text: when(i.date) }), h('td', { text: (i.by || []).join(', ') }),
+      h('td', { text: i.note || '' }), h('td', { class: 'tnum', text: Object.keys(i.decisions || {}).length }), h('td', { class: 'mono small', text: short(i.hash) }),
       h('td', {}, (i.signatures || []).length ? (i.signatures || []).map((s) => h('div', { class: 'small', title: s.key, text: s.by })) : h('span', { class: 'faint small', text: 'Not signed' })),
       h('td', {}, h('button', { class: 'btn small', type: 'button', onclick: () => signDialog(i, ui) }, icon('pen', 14), 'Sign…'))))))));
   return page;
@@ -555,7 +657,7 @@ function fileEditor(name, ui) {
   const status = h('div', { 'aria-live': 'polite' });
   const save = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Save');
   const discard = h('button', { class: 'btn', type: 'button', onclick: () => { ui.setDirty(false); ui.render(); } }, 'Discard changes');
-  let seq = 0;
+  let seq = 0, kept = false;
 
   const set = () => ({ apiVersion: S.apiVersion, changes: [{ op: 'write', file: name, text: ta.value, was }] });
   // an error has a line and a column of this text. A click puts the caret there.
@@ -577,7 +679,7 @@ function fileEditor(name, ui) {
     if (!list.length) return false;
     clear(status);
     put(status, conflicts(list, {
-      keep: () => { was = list[0].now; check(); },
+      keep: () => { was = list[0].now; kept = true; check(); },
       reload: async () => { ui.setDirty(false); await ui.refresh(); },
     }));
     return true;
@@ -587,7 +689,7 @@ function fileEditor(name, ui) {
     const mine = ++seq;
     clear(status);
     save.disabled = true;
-    if (ta.value === original) { status.append(h('p', { class: 'muted small', text: 'No changes yet.' })); return; }
+    if (ta.value === original) { ui.setDirty(false); status.append(h('p', { class: 'muted small', text: 'No changes yet.' })); return; }
     const env = await api('/api/apply?dry=1', { method: 'POST', body: set() });
     if (mine !== seq) return;
     clear(status);
@@ -608,25 +710,31 @@ function fileEditor(name, ui) {
     if (clash(env)) return;
     if (!env.ok) { clear(status); put(status, errors((env.diagnostics || []).slice(0, 20))); return; }
     ui.setDirty(false);
-    await ui.refresh();
-    toast('Saved ' + name + '.', 'ok', { label: 'Undo', run: async () => {
+    const news = await ui.refresh();
+    // After "Keep my change" the text that was read is not the text that was on disk, and putting it back would remove the other change.
+    toast('Saved ' + name + '.', 'ok', kept ? undefined : { label: 'Undo', run: async () => {
       const undone = await api('/api/apply', { method: 'POST', body: { apiVersion: S.apiVersion, changes: [{ op: 'write', file: name, text: original, was: S.exp.texts[name].hash }] } });
       await ui.refresh();
       toast(undone.ok ? 'Undone.' : 'That could not be undone.', undone.ok ? 'ok' : 'err');
     } });
+    opened(news);
   }
   save.addEventListener('click', doSave);
   window.addEventListener('assess:save', doSave);
   window.addEventListener('assess:leave', () => window.removeEventListener('assess:save', doSave), { once: true });
 
-  return h('div', {}, info.doc ? h('p', { class: 'muted', text: info.doc }) : null, ta, h('div', { class: 'sticky' }, status, h('div', { class: 'row' }, save, discard, h('span', { class: 'faint small', text: 'Ctrl S' }))));
+  return h('div', {}, info.doc ? h('p', { class: 'muted', text: info.doc }) : null, ta, h('div', { class: 'sticky' }, status, h('div', { class: 'row' }, save, discard, h('span', { class: 'faint small', text: mod + ' S' }))));
 }
 
 export function files(ui) {
   const names = Object.keys(S.exp.texts || {});
   if (!names.includes(openFile)) openFile = names[0];
   const panel = h('div', {});
-  const draw = () => { clear(panel); panel.append(fileEditor(openFile, ui)); };
+  const draw = () => {
+    window.dispatchEvent(new CustomEvent('assess:leave')); // the editor that goes away takes its Ctrl S with it
+    clear(panel);
+    panel.append(fileEditor(openFile, ui));
+  };
   const pick = choice({ values: names, label: 'File', value: openFile, required: true, onChange: () => {
     if (ui.dirty() && !confirm('Leave this file without saving your changes?')) { pick.set(openFile); return; }
     ui.setDirty(false);
@@ -642,9 +750,12 @@ export function files(ui) {
 // ---- a folder with no project -------------------------------------------------------------------------------------------------------
 export function welcome(ui) {
   return h('div', { class: 'page' }, h('div', { class: 'card' }, empty('sparkle', 'There is no project in this folder yet',
-    'Create one and assess writes what you need: the folders for the item and the analysis, a policy with the values of the standard to check, a few rules and the settings for your editor. Then the page guides you through the steps.',
-    { label: 'Create a project here', run: async () => {
+    'Create one and assess writes what you need: the folders for the item and the analysis, a policy file with the values that the calculation uses, a few rules and the settings for your editor. Then the page guides you through the steps.',
+    { label: 'Create a project here', run: async (e) => {
+      const button = e && e.currentTarget;
+      if (button) { if (button.disabled) return; button.disabled = true; button.textContent = 'Creating…'; }
       const env = await api('/api/init', { method: 'POST', body: {} });
+      if (button) { button.disabled = false; button.textContent = 'Create a project here'; }
       if (!env.ok) { await ask({ title: 'The project was not created', noCancel: true, body: h('div', { class: 'alert err', text: (env.diagnostics[0] || {}).message || 'init failed' }) }); return; }
       toast('Project created.');
       await ui.refresh();

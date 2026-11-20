@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -21,17 +23,62 @@ import (
 
 func TestNoArgumentsAndUnknownCommands(t *testing.T) {
 	r := run(t)
-	if r.code != 2 || !strings.Contains(r.err, "usage: assess <command>") {
-		t.Errorf("no arguments: exit %d\n%s", r.code, r.err)
+	if r.code != 0 || !strings.Contains(r.out, "usage: assess <command>") || !strings.Contains(r.out, "assess init my-tara") {
+		t.Errorf("no arguments show what to do first: exit %d\n%s", r.code, r.out)
 	}
 	r = run(t, "frobnicate")
-	if r.code != 2 || !strings.Contains(r.err, `unknown command "frobnicate"`) {
+	if r.code != 2 || !strings.Contains(r.err, `there is no command "frobnicate"`) {
 		t.Errorf("an unknown command: exit %d\n%s", r.code, r.err)
+	}
+	if r := run(t, "valdiate"); r.code != 2 || !strings.Contains(r.err, "Did you mean validate?") {
+		t.Errorf("a typo is met with the command that was meant: %+v", r)
 	}
 	for _, h := range []string{"help", "-h", "--help"} {
 		if r := run(t, h); r.code != 0 || !strings.Contains(r.out, "usage: assess") {
 			t.Errorf("%s: exit %d", h, r.code)
 		}
+	}
+}
+
+func TestVersionTakesNoArgument(t *testing.T) {
+	if r := run(t, "version", "foo"); r.code != 2 || !strings.Contains(r.err, "takes no argument") {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestHelpOfACommandSaysHowItIsWritten(t *testing.T) {
+	for cmd, want := range map[string]string{"apply": "usage: assess apply [flags] <change set file, or - for standard input> [dir]", "delete": "usage: assess delete [flags] <kind> <id> [dir]", "validate": "usage: assess validate [flags] [dir]"} {
+		for _, args := range [][]string{{"help", cmd}, {cmd, "-h"}} {
+			if r := run(t, args...); r.code != 0 || !strings.Contains(r.err, want) || !strings.Contains(r.err, "Flags:") {
+				t.Errorf("%v: exit %d\n%s", args, r.code, r.err)
+			}
+		}
+	}
+	if r := run(t, "help", "nothing"); r.code != 2 {
+		t.Errorf("help of a command that is not there: %+v", r)
+	}
+}
+
+func TestApplyAndGenerateSayWhatIsWrongWithWhatWasGiven(t *testing.T) {
+	dir := testproject.Copy(t)
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"a folder for the change set":    {[]string{"apply", dir}, "is a folder. Give the change set first"},
+		"a change set that is not there": {[]string{"apply", filepath.Join(dir, "no-such.json")}, "does not exist"},
+		"a word that is almost one":      {[]string{"generate", "asets", dir}, "Did you mean assets?"},
+		"nothing to generate":            {[]string{"generate", dir}, "say what to generate"},
+		"a folder without a project":     {[]string{"lint", t.TempDir()}, "has no assess.yaml"},
+	} {
+		r := run(t, c.args...)
+		if r.code != 2 && r.code != 1 || !strings.Contains(r.err+r.out, c.want) {
+			t.Errorf("%s: exit %d\n%s%s", name, r.code, r.out, r.err)
+		}
+	}
+	// a folder that has no project does not also say that the project has errors
+	if r := run(t, "lint", t.TempDir()); strings.Contains(r.err, "the project has errors") {
+		t.Errorf("%s", r.err)
 	}
 }
 
@@ -44,7 +91,7 @@ func TestUsageListsEveryCommand(t *testing.T) {
 			names = append(names, strings.Fields(line)[0])
 		}
 	}
-	want := []string{"apply", "delete", "describe", "diagram", "eval", "explain", "export", "finalize", "generate", "init", "lint", "open", "report", "schema", "serve", "sign", "template", "validate", "verify", "version"}
+	want := []string{"apply", "check", "delete", "describe", "diagram", "eval", "explain", "export", "finalize", "generate", "init", "lint", "open", "report", "schema", "serve", "sign", "template", "validate", "verify", "version"}
 	if strings.Join(names, " ") != strings.Join(want, " ") {
 		t.Errorf("commands:\n got %v\nwant %v", names, want)
 	}
@@ -148,8 +195,26 @@ func TestInitWritesAStarterThatIsValid(t *testing.T) {
 	if r, env := runJSON(t, "validate", dir); r.code != 0 || len(env.Diagnostics) != 0 {
 		t.Errorf("validate: %+v", env.Diagnostics)
 	}
-	if r := run(t, "lint", "-strict", dir); r.code != 0 || !strings.Contains(r.out+r.err, "5 rules checked") {
+	if r := run(t, "lint", "-strict", dir); r.code != 0 || !strings.Contains(r.out+r.err, "7 rules checked") {
 		t.Errorf("lint: exit %d\n%s%s", r.code, r.out, r.err)
+	}
+}
+
+func TestInitQuotesTheNameOfAFolderThatNeedsIt(t *testing.T) {
+	for _, name := range []string{"Q3: plan", "TARA #2", "true", "[draft]"} {
+		if runtime.GOOS == "windows" && strings.ContainsAny(name, `:*?"<>|`) {
+			continue // Windows has no folder with this name
+		}
+		dir := filepath.Join(t.TempDir(), name)
+		if r := run(t, "init", dir); r.code != 0 {
+			t.Fatalf("%s: exit %d: %s", name, r.code, r.err)
+		}
+		if r, env := runJSON(t, "validate", dir); r.code != 0 || len(env.Diagnostics) != 0 {
+			t.Errorf("%s: %+v", name, env.Diagnostics)
+		}
+		if got := testproject.Read(t, dir, "project.yaml"); !strings.Contains(got, "\nname: ") || strings.Contains(got, "\nname: "+name+"\n") {
+			t.Errorf("%s is quoted in project.yaml:\n%s", name, got)
+		}
 	}
 }
 
@@ -267,7 +332,6 @@ func TestGenerateRisksWritesCorrectsAndKeepsWhatYouWrote(t *testing.T) {
 	}
 
 	// the policy changes, so a value is out of date. eval says so, and generate corrects it in place.
-	testproject.Replace(t, dir, "policy.yaml", "cap: 5", "cap: 4")
 	testproject.Replace(t, dir, "policy.yaml", "Severe:     {High: 5", "Severe:     {High: 4")
 	r = run(t, "eval", "-strict", dir)
 	if r.code != 1 || !strings.Contains(r.out+r.err, "[stale-risk]") || !strings.Contains(r.out+r.err, "base is 5 but 4 is calculated") {
@@ -280,7 +344,7 @@ func TestGenerateRisksWritesCorrectsAndKeepsWhatYouWrote(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 	changed := testproject.Read(t, dir, "concept/risks.yaml")
-	want := strings.Replace(original, "  base: 5\n  residual: 4\n  description: A signed package", "  base: 4\n  residual: 4\n  description: A signed package", 1)
+	want := strings.Replace(original, "  base: 5\n  residual: 2\n  description: A signed package", "  base: 4\n  residual: 2\n  description: A signed package", 1)
 	if changed != want {
 		t.Errorf("only the value changes. Treatment, rationale and reference stay:\n%s", changed)
 	}
@@ -297,7 +361,7 @@ func TestGenerateRisksWritesTheFileWhenThereIsNone(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	text := testproject.Read(t, dir, "concept/risks.yaml")
-	for _, want := range []string{"risk update-package-tampering:", "type: Goal", "base: 5", "residual: 4", "treatment:", "rationale:", "reference:"} {
+	for _, want := range []string{"risk update-package-tampering:", "type: Goal", "base: 5", "residual: 2", "treatment:", "rationale:", "reference:"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the new file lacks %q", want)
 		}
@@ -323,6 +387,13 @@ func TestGenerateNeedsAKindAndAProjectWithoutErrors(t *testing.T) {
 
 // ---- eval and explain ----------------------------------------------------------------------------------------
 
+func TestTheDescriptionOfTheShiftNamesOnlyTheReachesThatHaveOne(t *testing.T) {
+	r := run(t, "describe")
+	if r.code != 0 || !strings.Contains(r.out, "shift: {Limited Batch: <number>, Fleet-Wide: <number>}") || strings.Contains(r.out, "shift: {Single Vehicle") {
+		t.Errorf("a vehicle that has no shift is not offered one: exit %d\n%s", r.code, r.out)
+	}
+}
+
 func TestEvalText(t *testing.T) {
 	dir := testproject.Copy(t)
 	r := run(t, "eval", dir)
@@ -332,11 +403,11 @@ func TestEvalText(t *testing.T) {
 	for _, want := range []string{
 		"combine steps:    ET sum, SE max, KoIC max, WoO max, Eq max",
 		"combine controls: ET max, SE sum, KoIC sum, WoO sum, Eq sum",
-		"scalability:      escalator, from the bottleneck step",
+		"scalability:      raises the impact: Limited Batch +1, Fleet-Wide +2 levels, set by the narrowest step of a path",
 		"risk affinity:    2",
 		"base      5   decided by update-package-tampering",
-		"residual  4   decided by update-package-tampering",
-		"update-package-tampering   High (12)       Very Low (36)   5 -> 4  Goal",
+		"residual  2   decided by update-package-tampering",
+		"update-package-tampering   High (12)       Very Low (36)   5 -> 2  Goal",
 		"device-key-disclosure      Very Low (25)   Very Low (76)   1 -> 1  Claim",
 	} {
 		if !strings.Contains(r.out, want) {
@@ -375,7 +446,7 @@ func TestEvalJSON(t *testing.T) {
 	if err := json.Unmarshal(env.Result, &res); err != nil {
 		t.Fatal(err)
 	}
-	if res.Item.Base != 5 || res.Item.Residual != 4 || res.Item.BaseBy != "update-package-tampering" {
+	if res.Item.Base != 5 || res.Item.Residual != 2 || res.Item.BaseBy != "update-package-tampering" {
 		t.Errorf("item %+v", res.Item)
 	}
 	if len(res.Threats) != 4 || res.Threats[0].Threat != "update-package-tampering" || res.Threats[0].Base.Total != 12 ||
@@ -427,13 +498,19 @@ func TestExplainShowsTheWorksheet(t *testing.T) {
 		"defeat   signed-packages (its reduction)  ET2=4  SE2=6  KoIC2=7  WoO2=4  Eq1=4",
 		"total 36 = 4 + 9 + 10 + 5 + 8  ->  Very Low",
 		"#3  total 44  Very Low  Single Vehicle  modify-package-in-transit + steal-signing-key + bypass signed-packages",
-		"residual  Very Low (path #2, not the easiest), matrix cell 2, Fleet-Wide +2 (cap 5), risk 4",
-		"risk of this threat scenario (the highest of its damage scenarios): 5 -> 4",
+		"base      High, Single Vehicle keeps the impact at Severe, risk 5",
+		"residual  Very Low, Single Vehicle keeps the impact at Severe, risk 2",
+		"risk of this threat scenario (the highest of its damage scenarios): 5 -> 2",
 		"type: Goal (the base risk 5 is above the risk affinity 2)",
 	} {
 		if !strings.Contains(r.out, want) {
 			t.Errorf("the worksheet does not say %q:\n%s", want, r.out)
 		}
+	}
+	// when the damage is Major, the harder path through the build server reaches the fleet, raises the impact to Severe and decides
+	testproject.Replace(t, dir, "policy.yaml", "stakeholders: [roaduser, oem]", "stakeholders: [oem]")
+	if m := run(t, "explain", "update-package-tampering", dir); !strings.Contains(m.out, "residual  Very Low (path #2, not the easiest), Fleet-Wide raises the impact from Major to Severe (shift 2, stops at the most severe level), risk 2") {
+		t.Errorf("the worksheet says which path decides and what scalability did:\n%s", m.out)
 	}
 	all := run(t, "explain", "-all", "update-package-tampering", dir)
 	if len(all.out) <= len(r.out) || !strings.Contains(all.out, "#2") {
@@ -526,7 +603,7 @@ func TestOpenListsWhatWaits(t *testing.T) {
 		{"a risk without a treatment", edit{"concept/risks.yaml", "  treatment: Accept\n", "  treatment:\n"}, "no-treatment", "risk", "device-key-disclosure"},
 		{"a step without a rating", edit{"tara/attack-steps.yaml", "  potential: {time: ET1, expertise: SE2, knowledge: KoIC1, window: WoO1, equipment: Eq1}\n  rationale: The port is on the board", "  rationale: The port is on the board"}, "not-calculated", "", ""},
 		{"a risk that is out of date", edit{"concept/risks.yaml", "  base: 5\n", "  base: 3\n"}, "risk-stale", "risk", "update-package-tampering"},
-		{"a risk that is not written", edit{"concept/risks.yaml", "risk api-interface-spoofing:\n  name: Risk of spoofing of API interface\n  type: Claim\n  base: 1\n  residual: 1\n  description: Somebody with a stolen key acts as a gateway.\n  treatment: Share\n  rationale: The operator of the interface takes the risk in the contract.\n  reference: TEST-104\n", ""}, "risk-missing", "threat", "api-interface-spoofing"},
+		{"a risk that is not written", edit{"concept/risks.yaml", "risk api-interface-spoofing:\n  name: Risk of spoofing of API interface\n  uid: R-0004\n  type: Claim\n  base: 1\n  residual: 1\n  description: Somebody with a stolen key acts as a gateway.\n  treatment: Share\n  rationale: The operator of the interface takes the risk in the contract.\n  reference: TEST-104\n", ""}, "risk-missing", "threat", "api-interface-spoofing"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -582,7 +659,9 @@ func TestLint(t *testing.T) {
 		t.Fatalf("exit %d\n%s%s", r.code, r.out, r.err)
 	}
 
-	// an accepted risk above the risk affinity is an error: the rule is part of the starter
+	// an accepted risk above the risk affinity is an error: the rule is part of the starter. The residual risk of the update package
+	// is 2, so the affinity is lowered to 1 for this
+	testproject.Replace(t, dir, "policy.yaml", "affinity: 2", "affinity: 1")
 	testproject.Replace(t, dir, "concept/risks.yaml", "treatment: Reduce\n  rationale: Signing", "treatment: Accept\n  rationale: Signing")
 	r, env := runJSON(t, "lint", dir)
 	if r.code != 1 {
@@ -752,7 +831,7 @@ func TestDescribe(t *testing.T) {
 			}
 		}
 	}
-	want := "item assumption function component interface channel data asset damage threat step control risk rule"
+	want := "item assumption function component interface channel data asset damage threat step control risk goal claim requirement rule"
 	if strings.Join(kinds, " ") != want {
 		t.Errorf("kinds %v", kinds)
 	}
@@ -996,5 +1075,136 @@ func TestDiagramOfTheMapAndOfAFlow(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
 			t.Errorf("the default file: %v", err)
 		}
+	}
+}
+
+// A command that is given no folder finds the project in the folders above, the way git finds its repository, and says which
+// one it took. serve does not, because in a folder without a project it offers to create one.
+func TestACommandFindsTheProjectAbove(t *testing.T) {
+	dir := testproject.Copy(t)
+	t.Chdir(filepath.Join(dir, "tara"))
+	r := run(t, "validate")
+	if r.code != 0 || !strings.Contains(r.err, "using the project in ..") {
+		t.Errorf("validate from tara/: exit %d\n%s%s", r.code, r.out, r.err)
+	}
+	if r := run(t, "explain", "update-package-tampering"); r.code != 0 || !strings.Contains(r.out, "update-package-tampering") {
+		t.Errorf("explain from tara/: exit %d\n%s%s", r.code, r.out, r.err)
+	}
+	// in the project itself there is nothing to say
+	t.Chdir(dir)
+	if r := run(t, "validate"); r.code != 0 || strings.Contains(r.err, "using the project") {
+		t.Errorf("validate in the project: exit %d\n%s%s", r.code, r.out, r.err)
+	}
+	// a folder that no project contains still says that there is no project
+	t.Chdir(t.TempDir())
+	if r := run(t, "validate"); r.code == 0 || !strings.Contains(r.out+r.err, "no assess.yaml") {
+		t.Errorf("validate outside a project: %+v", r)
+	}
+}
+
+// An id that is almost the id of a record of that kind is met with the one that was meant.
+func TestATypoInAnIdIsMetWithTheOneThatWasMeant(t *testing.T) {
+	dir := testproject.Copy(t)
+	for _, args := range [][]string{
+		{"explain", "update-package-tamperin", dir},
+		{"diagram", "-threat", "update-package-tamperin", "-o", "-", dir},
+	} {
+		if r := run(t, args...); r.code != 2 || !strings.Contains(r.err, "Did you mean update-package-tampering?") {
+			t.Errorf("%v: exit %d\n%s", args, r.code, r.err)
+		}
+	}
+	if r := run(t, "delete", "step", "compromise-build-servr", dir); r.code != 2 || !strings.Contains(r.err, "Did you mean compromise-build-server?") {
+		t.Errorf("delete: exit %d\n%s", r.code, r.err)
+	}
+	if r := run(t, "explain", "something-else-entirely", dir); r.code != 2 || strings.Contains(r.err, "Did you mean") {
+		t.Errorf("a word that is not near any id: %+v", r)
+	}
+}
+
+// assess open says where the record of each open item is written, so that an editor or a terminal can jump to it. A risk is found
+// in the risk file, and not at its threat scenario, which has the same id.
+func TestOpenSaysWhereEachItemIs(t *testing.T) {
+	dir := testproject.Copy(t)
+	risks := testproject.Read(t, dir, "concept/risks.yaml")
+	cleared := strings.Replace(risks, "treatment: Reduce", "treatment:", 1)
+	if cleared == risks {
+		t.Fatal("the test project has no risk treated by Reduce")
+	}
+	testproject.Write(t, dir, "concept/risks.yaml", cleared)
+	r := run(t, "open", dir)
+	if !regexp.MustCompile(`(?m)^concept/risks\.yaml:\d+:\d+: \[no-treatment\] `).MatchString(r.out) {
+		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
+	}
+}
+
+// A dry run says for a person what the change moves in the calculation, and not only in JSON.
+func TestADryRunSaysWhatTheChangeMoves(t *testing.T) {
+	dir := testproject.Copy(t)
+	r := run(t, "delete", "-cascade", "-dry-run", "control", "signed-packages", dir)
+	if r.code != 0 || !strings.Contains(r.out, "what the change moves in the calculation") ||
+		!regexp.MustCompile(`threat update-package-tampering +risk 5 / 2 -> 5, feasibility High / Very Low -> High`).MatchString(r.out) {
+		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
+	}
+	// in JSON the effects are in the document, and nothing else is written to stdout
+	r = run(t, "delete", "-cascade", "-dry-run", "-format", "json", "control", "signed-packages", dir)
+	var env envelope
+	if json.Unmarshal([]byte(r.out), &env) != nil || strings.Contains(r.err, "what the change moves") {
+		t.Errorf("exit %d\n%s%s", r.code, r.out, r.err)
+	}
+}
+
+// ids.json follows the records, so a new project leaves it out of git, and a command writes it again when it is missing from a
+// project with editor support, as after a clone.
+func TestIDsAreWrittenAgainWhenTheFileIsMissing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "p")
+	mustRun(t, "init", dir)
+	if gi := testproject.Read(t, dir, ".gitignore"); !strings.Contains(gi, ".assess/ids.json") {
+		t.Errorf(".gitignore does not leave out the ids:\n%s", gi)
+	}
+	if err := os.Remove(filepath.Join(dir, ".assess", "ids.json")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, "validate", dir)
+	if _, err := os.Stat(filepath.Join(dir, ".assess", "ids.json")); err != nil {
+		t.Errorf("validate did not write the ids again: %v", err)
+	}
+	// a project without editor support gets no folder
+	bare := testproject.Copy(t)
+	run(t, "validate", bare)
+	if _, err := os.Stat(filepath.Join(bare, ".assess")); err == nil {
+		t.Error("a project without .assess got one")
+	}
+}
+
+// An asset property can have more than one threat scenario: the others have a name of their own after a dot. Each one is calculated
+// and has its own risk and treatment, and assess generate threats counts any of them as covering the property.
+func TestAnAssetPropertyCanHaveSeveralThreatScenarios(t *testing.T) {
+	dir := testproject.Copy(t)
+	threats := testproject.Read(t, dir, "tara/threat-scenarios.yaml")
+	testproject.Write(t, dir, "tara/threat-scenarios.yaml", threats+`
+threat update-package-tampering.debug:
+  name: Tampering with the update package through the debug port
+  damages: unsafe-software-runs
+  steps: reflash-over-debug-port
+`)
+	if r := run(t, "validate", dir); r.code != 0 {
+		t.Fatalf("validate: exit %d\n%s%s", r.code, r.out, r.err)
+	}
+	r := run(t, "generate", "-format", "json", "threats", dir)
+	if strings.Contains(r.out, "update-package-tampering") && strings.Contains(r.out, `"added"`) && strings.Contains(r.out, `"update-package-tampering"`) {
+		t.Errorf("generate threats added one for a property that is covered:\n%s", r.out)
+	}
+	mustRun(t, "generate", "risks", dir)
+	if !strings.Contains(testproject.Read(t, dir, "concept/risks.yaml"), "risk update-package-tampering.debug:") {
+		t.Error("the second threat scenario has no risk of its own")
+	}
+	_, env := runJSON(t, "explain", "update-package-tampering.debug", dir)
+	if !env.OK {
+		t.Errorf("explain: %+v", env)
+	}
+	// deleting the asset with -cascade takes both threat scenarios
+	r = run(t, "delete", "-cascade", "-dry-run", "asset", "update-package", dir)
+	if !strings.Contains(r.out, "update-package-tampering.debug") {
+		t.Errorf("a cascade misses the second threat scenario:\n%s%s", r.out, r.err)
 	}
 }

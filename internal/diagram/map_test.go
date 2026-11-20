@@ -119,7 +119,7 @@ func TestTheMapShowsTheAnalysis(t *testing.T) {
 		t.Fatal(err)
 	}
 	an := diagram.Analyse(ws, rep)
-	if r := an.Risk["update-package"]; r.Residual != 4 || r.Base != 5 || r.Threat != "update-package-tampering" {
+	if r := an.Risk["update-package"]; r.Residual != 2 || r.Base != 5 || r.Threat != "update-package-tampering" {
 		t.Errorf("the risk on update-package: %+v", r)
 	}
 	// the key of the gateway is read first, and then the gateway is impersonated at the API
@@ -142,7 +142,7 @@ func TestTheMapShowsTheAnalysis(t *testing.T) {
 	wellFormed(t, svg)
 	text := string(svg)
 	for _, want := range []string{
-		`<g class="rk v4"><title>Highest risk on update-package: 4 with the controls, 5 before them (update-package-tampering)`,
+		`<g class="rk v2"><title>Highest risk on update-package: 2 with the controls, 5 before them (update-package-tampering)`,
 		`<g class="rt" data-k="ts:api-interface-spoofing" data-kind="threat" data-label="Spoofing of API interface" data-steps="2" data-on="device-key api-interface" data-data="" data-goal="api-interface">`,
 		`class="bdg atk"`, `class="ar atk"`, "highest risk on the part, with the controls",
 	} {

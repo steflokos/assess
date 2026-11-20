@@ -9,16 +9,18 @@
 
 risk update-package-tampering:
   name: Risk of tampering with Update package
+  uid: R-0001
   type: Goal
   base: 5
-  residual: 4
+  residual: 2
   description: A signed package cannot be changed on the network.
   treatment: Reduce
-  rationale: Signing brings the risk down, but the build server stays a way in for a whole fleet.
+  rationale: Signing brings the risk down. The build server stays a way in for a whole fleet, but it is a hard one.
   reference: [TEST-101]
 
 risk firmware-image-tampering:
   name: Risk of tampering with Firmware image
+  uid: R-0002
   type: Goal
   base: 4
   residual: 2
@@ -29,6 +31,7 @@ risk firmware-image-tampering:
 
 risk device-key-disclosure:
   name: Risk of disclosure of Device key
+  uid: R-0003
   type: Claim
   base: 1
   residual: 1
@@ -38,6 +41,7 @@ risk device-key-disclosure:
 
 risk api-interface-spoofing:
   name: Risk of spoofing of API interface
+  uid: R-0004
   type: Claim
   base: 1
   residual: 1
