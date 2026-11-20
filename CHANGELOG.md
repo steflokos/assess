@@ -106,6 +106,8 @@ What is in it:
   After a save, the page lists the open items that the change made.
 - A list that is written one item to a line stays so when an item is taken out or put in. Undo gives the file back as it was.
 - `examples/ota`, a finished example project.
+- A program built from a checkout on Windows wrote the files of a new project with CRLF line endings, and many tests failed
+  there. `.gitattributes` now keeps every text file in LF in each checkout, and CI tests Windows with its usual git settings.
 
 Known limits of this beta:
 

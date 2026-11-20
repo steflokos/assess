@@ -15,9 +15,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # The checkout keeps the git settings of the runner. On Windows that is core.autocrlf=true, as on most computers with
+    # Windows, and .gitattributes keeps the files in LF.
     steps:
-      - name: Keep line endings as they are in the repository
-        run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:

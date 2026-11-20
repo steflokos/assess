@@ -18,6 +18,10 @@ make vuln           # govulncheck, at a fixed version
 
 Run `make check` and `make test` before you send a change.
 
+Every text file has LF line endings, also in a checkout on Windows: `.gitattributes` says so. A checkout that was made
+before that file came can still have CRLF. Then gofmt lists every file, and the program you build embeds files with CRLF.
+Commit your work and run `git rm -r --cached -q . && git reset --hard` once, to check the files out again with LF.
+
 ## Tests
 
 A test sits next to the code it tests, in a file that ends in `_test.go`. The tests use only the standard library.

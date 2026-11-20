@@ -1,0 +1,4 @@
+# Every text file has LF line endings in each checkout, also on Windows with core.autocrlf. The program embeds the report,
+# the web interface and the files of a new project, so a CRLF checkout would build a program that writes other bytes. The
+# tests compare bytes with the test project, examples/, the golden files and the license notices, and gofmt wants LF.
+* text=auto eol=lf
